@@ -14,9 +14,8 @@ RUN apk add --no-cache \
     bash \
     xorriso \
     syslinux \
-    grub \
-    grub-bios \
     grub-efi \
+    grub-bios \
     dosfstools \
     e2fsprogs \
     f2fs-tools \
@@ -41,7 +40,7 @@ RUN apk add --no-cache \
     elfutils-dev \
     perl \
     python3 \
-    py3-yaml
+    py3-pyyaml
 
 # Install shellcheck for linting
 RUN apk add --no-cache shellcheck
