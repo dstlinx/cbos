@@ -1,0 +1,206 @@
+<!-- AI Partial -->
+<div class="ai-page">
+    <div class="card" style="margin-bottom: 1.5rem;">
+        <div class="card-header">
+            <div>
+                <h3 class="card-title">AI Inference</h3>
+                <p style="color: var(--text-secondary); font-size: 0.875rem;">Manage local AI models and inference services</p>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="showPullModal()">Pull Model</button>
+        </div>
+
+        <div id="ai-status" class="grid grid-3" style="gap: 1rem; margin-bottom: 1.5rem;">
+            <div class="metric-card">
+                <div class="metric-label">Ollama</div>
+                <div class="metric-value">
+                    <span class="badge" id="ollama-status">Checking...</span>
+                </div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Open WebUI</div>
+                <div class="metric-value">
+                    <span class="badge" id="webui-status">Checking...</span>
+                </div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Model Storage</div>
+                <div class="metric-value" id="model-storage">--</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">Installed Models</h3>
+        </div>
+        <div id="models-table">
+            <div class="empty-state">Loading models...</div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">Recommended Models for Your Hardware</h3>
+        </div>
+        <div id="recommended-models" class="module-grid">
+            <div class="empty-state">Detecting hardware...</div>
+        </div>
+    </div>
+</div>
+
+<!-- Pull Model Modal -->
+<div id="pull-modal" class="modal" style="display: none;">
+    <div class="modal-overlay" onclick="hidePullModal()"></div>
+    <div class="modal-dialog" style="max-width: 500px;">
+        <div class="modal-header">
+            <h3>Pull Model</h3>
+            <button class="btn btn-ghost" onclick="hidePullModal()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+        </div>
+        <div class="modal-content" style="padding: 1.5rem;">
+            <form id="pull-form" hx-post="/api/v1/ai/models" hx-target="#models-table" hx-swap="innerHTML" hx-on::after-request="hidePullModal()">
+                <div class="form-group">
+                    <label>Model Name</label>
+                    <input type="text" name="name" required placeholder="llama3:8b" autocomplete="off">
+                    <small style="color: var(--text-muted);">Format: name:tag (e.g., llama3:8b, phi3:mini, gemma2:2b)</small>
+                </div>
+                <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem;">
+                    <button type="button" class="btn btn-secondary" onclick="hidePullModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Pull Model</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Load AI status
+    fetch('/api/v1/ai/models')
+        .then(r => r.json())
+        .then(data => {
+            const container = document.getElementById('models-table');
+
+            // Check services
+            fetch('/api/v1/services')
+                .then(r => r.json())
+                .then(services => {
+                    const ollama = services.find(s => s.name.includes('ollama'));
+                    const webui = services.find(s => s.name.includes('open-webui'));
+
+                    document.getElementById('ollama-status').textContent = ollama?.sub === 'running' ? 'Running' : 'Stopped';
+                    document.getElementById('ollama-status').className = 'badge ' + (ollama?.sub === 'running' ? 'badge-success' : 'badge-neutral');
+                    document.getElementById('webui-status').textContent = webui?.sub === 'running' ? 'Running' : 'Stopped';
+                    document.getElementById('webui-status').className = 'badge ' + (webui?.sub === 'running' ? 'badge-success' : 'badge-neutral');
+                });
+
+            if (!data.models || data.models.length === 0) {
+                container.innerHTML = '<div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z"></path><path d="M12 6v6l4 2"></path></svg><h3>No models installed</h3><p>Pull a model to get started</p></div>';
+                return;
+            }
+
+            container.innerHTML = `
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>Size</th>
+                                <th>Modified</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${data.models.map(m => `
+                                <tr>
+                                    <td><strong>${m.name}</strong></td>
+                                    <td>${formatBytes(m.size)}</td>
+                                    <td>${new Date(m.modified_at).toLocaleString()}</td>
+                                    <td>
+                                        <button class="btn btn-ghost btn-sm" onclick="serveModel('${m.name}')" title="Start inference">Serve</button>
+                                        <button class="btn btn-ghost btn-sm" onclick="removeModel('${m.name}')" title="Remove model">Remove</button>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        })
+        .catch(() => {
+            document.getElementById('models-table').innerHTML = '<div class="empty-state">Ollama not running</div>';
+        });
+
+    // Load recommended models based on hardware
+    fetch('/api/v1/hardware')
+        .then(r => r.json())
+        .then(hw => {
+            const ramGB = hw.memory?.total_gb || 0;
+            const hasAVX2 = hw.cpu?.extensions?.avx2 || false;
+            const hasAMX = hw.cpu?.extensions?.amx || false;
+
+            let recommendations = [];
+
+            if (ramGB >= 16) {
+                recommendations.push({name: 'llama3:70b', desc: 'Best quality, needs 16GB+ RAM', size: '40GB'});
+                recommendations.push({name: 'mixtral:8x7b', desc: 'Mixture of experts, 16GB+ RAM', size: '26GB'});
+            }
+            if (ramGB >= 8) {
+                recommendations.push({name: 'llama3:8b', desc: 'Balanced quality/speed, 8GB RAM', size: '4.7GB'});
+                recommendations.push({name: 'phi3:mini', desc: 'Fast, good reasoning, 4-8GB RAM', size: '2.3GB'});
+                recommendations.push({name: 'gemma2:2b', desc: 'Lightweight, 4GB RAM', size: '1.6GB'});
+            }
+            if (ramGB >= 4) {
+                recommendations.push({name: 'tinyllama:1.1b', desc: 'Minimal, 2-4GB RAM', size: '637MB'});
+                recommendations.push({name: 'phi3:mini', desc: 'Fast, good reasoning, 4GB RAM', size: '2.3GB'});
+            }
+
+            const container = document.getElementById('recommended-models');
+            container.innerHTML = recommendations.map(m => `
+                <div class="module-card">
+                    <div class="module-header">
+                        <span class="module-name">${m.name}</span>
+                        <span class="badge badge-info">${m.size}</span>
+                    </div>
+                    <p class="module-description">${m.desc}</p>
+                    <div class="module-actions">
+                        <button class="btn btn-primary btn-sm" onclick="pullModel('${m.name}')">Pull</button>
+                    </div>
+                </div>
+            `).join('');
+        });
+
+    function formatBytes(bytes) {
+        if (!bytes) return '0 B';
+        const k = 1024;
+        const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    }
+
+    function showPullModal() {
+        document.getElementById('pull-modal').style.display = 'flex';
+    }
+
+    function hidePullModal() {
+        document.getElementById('pull-modal').style.display = 'none';
+    }
+
+    function pullModel(name) {
+        document.querySelector('#pull-form input[name="name"]').value = name;
+        showPullModal();
+    }
+
+    function serveModel(name) {
+        fetch('/api/v1/ai/serve', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({name})
+        }).then(() => alert(`Started serving ${name}`));
+    }
+
+    function removeModel(name) {
+        if (confirm(`Remove model ${name}?`)) {
+            fetch('/api/v1/ai/models/' + name, {method: 'DELETE'})
+                .then(() => location.reload());
+        }
+    }
+</script>

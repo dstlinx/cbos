@@ -1,0 +1,17 @@
+name: security
+version: 1.0.0
+description: Security hardening (fail2ban, audit, SSH hardening, firewall)
+category: security
+profile: both
+depends: []
+provides:
+  - fail2ban
+  - auditd
+  - lynis
+  - rkhunter
+config_file: /etc/cbos/modules/security.yaml
+services:
+  - fail2ban
+  - auditd
+ports: []
+firewall_rules: []

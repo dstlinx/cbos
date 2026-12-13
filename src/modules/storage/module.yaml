@@ -1,0 +1,36 @@
+name: storage
+version: 1.0.0
+description: File and network storage (Samba, SFTP, NFS, WebDAV)
+category: storage
+profile: server
+depends: []
+provides:
+  - samba
+  - sftp
+  - nfs
+  - webdav
+config_file: /etc/cbos/modules/storage.yaml
+services:
+  - smbd
+  - nmbd
+  - sshd
+  - nfs-server
+  - rpcbind
+  - rpc-mountd
+ports:
+  - 445/tcp   # SMB
+  - 139/tcp   # NetBIOS
+  - 22/tcp    # SFTP (shared with SSH)
+  - 2049/tcp  # NFS
+  - 2049/udp  # NFS
+  - 111/tcp   # RPC
+  - 111/udp   # RPC
+  - 8081/tcp  # WebDAV
+firewall_rules:
+  - "tcp 445 accept Samba"
+  - "tcp 139 accept NetBIOS"
+  - "tcp 2049 accept NFS"
+  - "udp 2049 accept NFS"
+  - "tcp 111 accept RPC"
+  - "udp 111 accept RPC"
+  - "tcp 8081 accept WebDAV"

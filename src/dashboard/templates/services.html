@@ -1,0 +1,95 @@
+<!-- Services Partial -->
+<div class="services-page">
+    <div class="card-header" style="margin-bottom: 1rem;">
+        <h3 class="card-title">Services</h3>
+        <button class="btn btn-secondary btn-sm" hx-get="/api/v1/services" hx-target="#services-list" hx-swap="innerHTML">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+            Refresh
+        </button>
+    </div>
+
+    <div id="services-list" class="service-list">
+        <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
+            <h3>Loading services...</h3>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Load all services
+    fetch('/api/v1/services')
+        .then(r => r.json())
+        .then(services => {
+            const container = document.getElementById('services-list');
+            if (services.length === 0) {
+                container.innerHTML = '<div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg><h3>No services found</h3></div>';
+                return;
+            }
+
+            // Group by type
+            const groups = {};
+            services.forEach(svc => {
+                const type = svc.name.split('.')[0].replace('cbos-', '');
+                if (!groups[type]) groups[type] = [];
+                groups[type].push(svc);
+            });
+
+            container.innerHTML = Object.entries(groups).map(([type, svcs]) => `
+                <div style="margin-bottom: 1.5rem;">
+                    <h4 style="color: var(--text-secondary); font-size: 0.875rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.75rem;">${type}</h4>
+                    <div class="service-list">
+                        ${svcs.map(svc => `
+                            <div class="service-item" id="svc-${svc.name}">
+                                <div class="service-info">
+                                    <span class="status-dot-small ${svc.sub === 'running' ? 'active' : svc.sub === 'failed' ? 'failed' : 'inactive'}"></span>
+                                    <span class="service-name">${svc.name}</span>
+                                </div>
+                                <div class="service-status">
+                                    <span class="badge ${svc.sub === 'running' ? 'badge-success' : svc.sub === 'failed' ? 'badge-danger' : 'badge-neutral'}">${svc.sub}</span>
+                                    <div class="service-actions">
+                                        <button class="btn btn-ghost btn-sm" hx-get="/api/v1/services/${svc.name}/logs" hx-target="#log-modal .modal-content" hx-swap="innerHTML" onclick="showLogs('${svc.name}')">Logs</button>
+                                        <button class="btn btn-ghost btn-sm" hx-post="/api/v1/services/${svc.name}/${svc.sub === 'running' ? 'stop' : 'start'}" hx-target="#svc-${svc.name}" hx-swap="outerHTML">${svc.sub === 'running' ? 'Stop' : 'Start'}</button>
+                                        <button class="btn btn-ghost btn-sm" hx-post="/api/v1/services/${svc.name}/restart" hx-target="#svc-${svc.name}" hx-swap="outerHTML">Restart</button>
+                                    </div>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `).join('');
+        });
+</script>
+
+<!-- Log Modal -->
+<div id="log-modal" class="modal" style="display: none;">
+    <div class="modal-overlay" onclick="hideLogs()"></div>
+    <div class="modal-dialog">
+        <div class="modal-header">
+            <h3>Logs: <span id="log-service-name"></span></h3>
+            <button class="btn btn-ghost" onclick="hideLogs()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+        </div>
+        <div class="modal-content" style="max-height: 60vh; overflow-y: auto; font-family: monospace; font-size: 0.75rem; background: var(--bg-primary); padding: 1rem;">
+            <!-- Logs loaded here -->
+        </div>
+    </div>
+</div>
+
+<style>
+    .modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; }
+    .modal-overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.7); }
+    .modal-dialog { position: relative; width: 90%; max-width: 800px; height: 80%; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-lg); display: flex; flex-direction: column; }
+    .modal-header { display: flex; align-items: center; justify-content: space-between; padding: 1rem; border-bottom: 1px solid var(--border-color); }
+    .modal-content { flex: 1; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+</style>
+
+<script>
+    function showLogs(serviceName) {
+        document.getElementById('log-service-name').textContent = serviceName;
+        document.getElementById('log-modal').style.display = 'flex';
+    }
+
+    function hideLogs() {
+        document.getElementById('log-modal').style.display = 'none';
+    }
+</script>

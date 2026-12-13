@@ -1,0 +1,29 @@
+name: monitoring
+version: 1.0.0
+description: Monitoring stack (Prometheus, Node Exporter, Grafana, Uptime Kuma)
+category: observability
+profile: server
+depends: []
+provides:
+  - prometheus
+  - node-exporter
+  - grafana
+  - uptime-kuma
+config_file: /etc/cbos/modules/monitoring.yaml
+services:
+  - prometheus
+  - node-exporter
+  - grafana
+  - uptime-kuma
+ports:
+  - 9090/tcp   # Prometheus
+  - 9100/tcp   # Node Exporter
+  - 3000/tcp   # Grafana
+  - 3001/tcp   # Uptime Kuma
+  - 8080/tcp   # cAdvisor
+firewall_rules:
+  - "tcp 9090 accept Prometheus"
+  - "tcp 9100 accept Node Exporter"
+  - "tcp 3000 accept Grafana"
+  - "tcp 3001 accept Uptime Kuma"
+  - "tcp 8080 accept cAdvisor"

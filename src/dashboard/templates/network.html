@@ -1,0 +1,167 @@
+<!-- Network Partial -->
+<div class="network-page">
+    <div class="grid grid-2" style="margin-bottom: 1.5rem;">
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">VPN Status</h3>
+            </div>
+            <div id="vpn-status">
+                <div class="empty-state">Loading...</div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">DNS Filtering</h3>
+            </div>
+            <div id="dns-status">
+                <div class="empty-state">Loading...</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <div>
+                <h3 class="card-title">Network Interfaces</h3>
+            </div>
+        </div>
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Interface</th>
+                        <th>Type</th>
+                        <th>IP Addresses</th>
+                        <th>MAC</th>
+                        <th>Status</th>
+                        <th>Speed</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="interfaces-table">
+                    <tr><td colspan="7" class="text-center text-muted">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="grid grid-2" style="margin-top: 1.5rem;">
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">WireGuard Peers</h3>
+                <button class="btn btn-primary btn-sm" onclick="showAddPeerModal()">Add Peer</button>
+            </div>
+            <div id="wg-peers" class="empty-state">Loading...</div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">Firewall Rules</h3>
+            </div>
+            <div id="firewall-rules" class="empty-state">Loading...</div>
+        </div>
+    </div>
+</div>
+
+<!-- Add Peer Modal -->
+<div id="peer-modal" class="modal" style="display: none;">
+    <div class="modal-overlay" onclick="hidePeerModal()"></div>
+    <div class="modal-dialog" style="max-width: 500px;">
+        <div class="modal-header">
+            <h3>Add WireGuard Peer</h3>
+            <button class="btn btn-ghost" onclick="hidePeerModal()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+        </div>
+        <div class="modal-content" style="padding: 1.5rem;">
+            <form id="peer-form" hx-post="/api/v1/network/vpn/peer" hx-target="#wg-peers" hx-swap="innerHTML" hx-on::after-request="hidePeerModal()">
+                <div class="form-group">
+                    <label>Peer Name</label>
+                    <input type="text" name="name" required placeholder="laptop">
+                </div>
+                <div class="form-group">
+                    <label>Public Key</label>
+                    <input type="text" name="public_key" required placeholder="base64 public key">
+                </div>
+                <div class="form-group">
+                    <label>Allowed IPs</label>
+                    <input type="text" name="allowed_ips" required placeholder="10.10.10.2/32">
+                </div>
+                <div class="form-group">
+                    <label>Endpoint (optional)</label>
+                    <input type="text" name="endpoint" placeholder="203.0.113.1:51820">
+                </div>
+                <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem;">
+                    <button type="button" class="btn btn-secondary" onclick="hidePeerModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Add Peer</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Load VPN status
+    fetch('/api/v1/network/vpn')
+        .then(r => r.json())
+        .then(data => {
+            const container = document.getElementById('vpn-status');
+            container.innerHTML = `
+                <div class="grid grid-2" style="gap: 0.75rem;">
+                    <div class="metric-card">
+                        <div class="metric-label">WireGuard</div>
+                        <div class="metric-value">
+                            <span class="badge ${data.wireguard.active ? 'badge-success' : 'badge-neutral'}">${data.wireguard.active ? 'Active' : 'Inactive'}</span>
+                        </div>
+                        <div style="font-size: 0.875rem; color: var(--text-secondary);">${data.wireguard.peers} peers</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-label">OpenVPN</div>
+                        <div class="metric-value">
+                            <span class="badge ${data.openvpn.active ? 'badge-success' : 'badge-neutral'}">${data.openvpn.active ? 'Active' : 'Inactive'}</span>
+                        </div>
+                        <div style="font-size: 0.875rem; color: var(--text-secondary);">${data.openvpn.clients} clients</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-label">Tailscale</div>
+                        <div class="metric-value">
+                            <span class="badge ${data.tailscale.active ? 'badge-success' : 'badge-neutral'}">${data.tailscale.active ? 'Active' : 'Inactive'}</span>
+                        </div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-label">Headscale</div>
+                        <div class="metric-value">
+                            <span class="badge ${data.headscale.active ? 'badge-success' : 'badge-neutral'}">${data.headscale.active ? 'Active' : 'Inactive'}</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+        });
+
+    // Load interfaces
+    fetch('/api/v1/network/interfaces')
+        .then(r => r.json())
+        .then(data => {
+            const tbody = document.getElementById('interfaces-table');
+            tbody.innerHTML = data.map(iface => `
+                <tr>
+                    <td><strong>${iface.ifname}</strong></td>
+                    <td>${iface.iface_type || 'unknown'}</td>
+                    <td>${iface.addr_info?.map(a => `<code>${a.local}</code>`).join('<br>') || 'N/A'}</td>
+                    <td><code>${iface.address || 'N/A'}</code></td>
+                    <td><span class="badge ${iface.operstate === 'UP' ? 'badge-success' : 'badge-neutral'}">${iface.operstate}</span></td>
+                    <td>${iface.speed || 'N/A'}</td>
+                    <td>
+                        <button class="btn btn-ghost btn-sm" disabled>Configure</button>
+                    </td>
+                </tr>
+            `).join('');
+        });
+
+    function showAddPeerModal() {
+        document.getElementById('peer-modal').style.display = 'flex';
+    }
+
+    function hidePeerModal() {
+        document.getElementById('peer-modal').style.display = 'none';
+    }
+</script>

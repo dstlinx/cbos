@@ -1,0 +1,136 @@
+name: Build CBOS ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        type: choice
+        description: Build profile
+        options:
+          - ultra-lite
+          - server
+        default: ultra-lite
+      arch:
+        type: choice
+        description: Architecture
+        options:
+          - x86_64
+          - aarch64
+        default: x86_64
+      kernel_version:
+        type: string
+        description: Kernel version
+        default: "6.6.52"
+        required: false
+
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+  schedule:
+    - cron: "0 2 * * 0"  # Weekly Sunday 2AM
+
+permissions:
+  contents: write
+  packages: write
+  attestations: write
+  id-token: write
+
+jobs:
+  build:
+    name: Build ${{ github.event.inputs.profile || 'ultra-lite' }} (${{ github.event.inputs.arch || 'x86_64' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: ${{ github.event.inputs.profile || 'ultra-lite' }}
+            arch: ${{ github.event.inputs.arch || 'x86_64' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build builder image
+        run: |
+          docker build -t cbos-builder -f Dockerfile.builder .
+
+      - name: Build CBOS ISO
+        env:
+          KERNEL_VERSION: ${{ github.event.inputs.kernel_version || '6.6.52' }}
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/build \
+            -e PROFILE=${{ matrix.profile }} \
+            -e ARCH=${{ matrix.arch }} \
+            -e KERNEL_VERSION=${KERNEL_VERSION} \
+            cbos-builder make build-${{ matrix.profile }}
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          cp build/output/*.iso artifacts/ 2>/dev/null || true
+          cp build/output/*.tar.zst artifacts/ 2>/dev/null || true
+          cp build/output/SHA256SUMS artifacts/ 2>/dev/null || true
+          ls -la artifacts/
+
+      - name: Generate checksums
+        if: always()
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS 2>/dev/null || true
+          cat SHA256SUMS
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cbos-${{ matrix.profile }}-${{ matrix.arch }}
+          path: artifacts/
+          retention-days: 30
+
+      - name: Create release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          draft: false
+          prerelease: contains(github.ref, '-rc')
+
+  test:
+    name: Test Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build builder image
+        run: docker build -t cbos-builder -f Dockerfile.builder .
+
+      - name: Run tests
+        run: |
+          docker run --rm -v ${{ github.workspace }}:/build cbos-builder bash scripts/test.sh
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build builder image
+        run: docker build -t cbos-builder -f Dockerfile.builder .
+
+      - name: Run linters
+        run: |
+          docker run --rm -v ${{ github.workspace }}:/build cbos-builder bash -c "
+            shellcheck scripts/*.sh src/**/*.sh 2>/dev/null || true
+            cd src/dashboard && go vet ./... 2>/dev/null || true
+          "

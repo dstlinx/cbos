@@ -1,0 +1,534 @@
+#!/bin/bash
+# CBOS CLI - Main command-line management utility
+# Usage: cbos <command> [args...]
+
+set -euo pipefail
+
+VERSION="1.0.0"
+CONFIG_FILE="/etc/cbos/config.yaml"
+MODULE_DIR="/usr/lib/cbos/modules"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+log() { echo -e "${BLUE}[INFO]${NC} $*"; }
+success() { echo -e "${GREEN}[OK]${NC} $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
+error() { echo -e "${RED}[ERROR]${NC} $*"; }
+header() { echo -e "${CYAN}$*${NC}"; }
+
+# Load configuration
+load_config() {
+    if [ -f "$CONFIG_FILE" ]; then
+        # Simple YAML parsing for key values
+        PROFILE=$(grep '^profile:' "$CONFIG_FILE" | cut -d' ' -f2 | tr -d '"')
+        HOSTNAME=$(grep '^hostname:' "$CONFIG_FILE" | cut -d' ' -f2 | tr -d '"')
+    else
+        PROFILE="server"
+        HOSTNAME="cbos"
+    fi
+}
+
+# Command: status
+cmd_status() {
+    header "=== CBOS System Status ==="
+    echo
+
+    # System info
+    echo "Hostname: $(hostname)"
+    echo "Profile: ${PROFILE:-unknown}"
+    echo "Uptime: $(uptime -p)"
+    echo "Kernel: $(uname -r)"
+    echo
+
+    # CPU
+    echo "CPU Usage:"
+    mpstat 1 1 2>/dev/null | tail -1 | awk '{printf "  %s%% user, %s%% system, %s%% idle\n", $3, $5, $12}' || \
+        top -bn1 | grep "Cpu(s)" | awk '{printf "  %s%% user, %s%% system, %s%% idle\n", $2, $4, $8}'
+    echo
+
+    # Memory
+    echo "Memory:"
+    free -h | awk 'NR==2{printf "  Used: %s / %s (%.1f%%)\n", $3, $2, $3/$2*100}'
+    echo
+
+    # Disk
+    echo "Disk Usage:"
+    df -h / /var/lib/cbos 2>/dev/null | awk 'NR>1{printf "  %s: %s / %s (%s used)\n", $6, $3, $2, $5}'
+    echo
+
+    # Temperature (if available)
+    if command -v sensors >/dev/null 2>&1; then
+        echo "Temperatures:"
+        sensors 2>/dev/null | grep -E '(Core|Package|temp)' | head -5 | sed 's/^/  /'
+        echo
+    fi
+
+    # Network
+    echo "Network:"
+    ip -brief addr show | grep -v lo | awk '{printf "  %s: %s\n", $1, $3}'
+    echo
+
+    # Services
+    echo "Key Services:"
+    for svc in sshd iwd systemd-networkd systemd-resolved podman docker nginx caddy; do
+        if systemctl is-active --quiet "$svc" 2>/dev/null; then
+            echo -e "  ${GREEN}●${NC} $svc"
+        elif systemctl list-unit-files | grep -q "^$svc"; then
+            echo -e "  ${YELLOW}○${NC} $svc (inactive)"
+        fi
+    done
+}
+
+# Command: services
+cmd_services() {
+    local action="${1:-list}"
+    local service="${2:-}"
+
+    case "$action" in
+        list)
+            header "=== CBOS Services ==="
+            systemctl list-units --type=service --state=active,inactive,failed | grep -E '(cbos|docker|podman|nginx|caddy|samba|wireguard|openvpn|tailscale|prometheus|grafana|ollama)' | \
+                awk '{printf "  %-40s %-10s %s\n", $1, $3, $4}'
+            ;;
+        start|stop|restart|enable|disable)
+            [ -z "$service" ] && { error "Service name required"; exit 1; }
+            log "$action $service..."
+            systemctl "$action" "$service"
+            success "$service $action completed"
+            ;;
+        logs)
+            [ -z "$service" ] && { error "Service name required"; exit 1; }
+            journalctl -u "$service" -f
+            ;;
+        status)
+            [ -z "$service" ] && { error "Service name required"; exit 1; }
+            systemctl status "$service"
+            ;;
+        *)
+            error "Unknown action: $action"
+            echo "Usage: cbos services {list|start|stop|restart|enable|disable|logs|status} [service]"
+            exit 1
+            ;;
+    esac
+}
+
+# Command: install (module)
+cmd_install() {
+    local module="${1:-}"
+    [ -z "$module" ] && { error "Module name required"; exit 1; }
+
+    local module_path="$MODULE_DIR/$module"
+    [ -d "$module_path" ] || { error "Module not found: $module"; exit 1; }
+
+    log "Installing module: $module"
+
+    # Check dependencies
+    if [ -f "$module_path/module.yaml" ]; then
+        local deps=$(grep '^depends:' "$module_path/module.yaml" | cut -d' ' -f2-)
+        for dep in $deps; do
+            if ! cbos module status "$dep" >/dev/null 2>&1; then
+                log "Installing dependency: $dep"
+                cbos install "$dep"
+            fi
+        done
+    fi
+
+    # Run install script
+    if [ -x "$module_path/install.sh" ]; then
+        "$module_path/install.sh"
+    else
+        error "No install.sh found for module: $module"
+        exit 1
+    fi
+
+    # Update config
+    update_config_module "$module" true
+
+    success "Module $module installed"
+}
+
+# Command: remove (module)
+cmd_remove() {
+    local module="${1:-}"
+    [ -z "$module" ] && { error "Module name required"; exit 1; }
+
+    local module_path="$MODULE_DIR/$module"
+    [ -d "$module_path" ] || { error "Module not found: $module"; exit 1; }
+
+    log "Removing module: $module"
+
+    # Run remove script
+    if [ -x "$module_path/remove.sh" ]; then
+        "$module_path/remove.sh"
+    else
+        error "No remove.sh found for module: $module"
+        exit 1
+    fi
+
+    # Update config
+    update_config_module "$module" false
+
+    success "Module $module removed"
+}
+
+# Command: module
+cmd_module() {
+    local subcmd="${1:-list}"
+    local module="${2:-}"
+
+    case "$subcmd" in
+        list)
+            header "=== Available Modules ==="
+            for m in "$MODULE_DIR"/*/; do
+                [ -d "$m" ] || continue
+                m=${m%/}
+                m=${m##*/}
+                local status="available"
+                cbos module status "$m" >/dev/null 2>&1 && status="installed"
+                local desc=$(grep '^description:' "$MODULE_DIR/$m/module.yaml" 2>/dev/null | cut -d' ' -f2- || echo "")
+                printf "  %-20s %-12s %s\n" "$m" "[$status]" "$desc"
+            done
+            ;;
+        status)
+            [ -z "$module" ] && { error "Module name required"; exit 1; }
+            if systemctl is-active --quiet "cbos-$module" 2>/dev/null; then
+                echo "installed"
+                return 0
+            elif [ -f "/var/lib/cbos/modules/$module/installed" ]; then
+                echo "installed (services not running)"
+                return 0
+            else
+                echo "not installed"
+                return 1
+            fi
+            ;;
+        info)
+            [ -z "$module" ] && { error "Module name required"; exit 1; }
+            [ -f "$MODULE_DIR/$module/module.yaml" ] || { error "Module not found: $module"; exit 1; }
+            cat "$MODULE_DIR/$module/module.yaml"
+            ;;
+        configure)
+            [ -z "$module" ] && { error "Module name required"; exit 1; }
+            [ -x "$MODULE_DIR/$module/configure.sh" ] || { error "No configure script for module: $module"; exit 1; }
+            "$MODULE_DIR/$module/configure.sh"
+            ;;
+        *)
+            error "Unknown subcommand: $subcmd"
+            echo "Usage: cbos module {list|status|info|configure} [module]"
+            exit 1
+            ;;
+    esac
+}
+
+# Command: update
+cmd_update() {
+    log "Checking for CBOS updates..."
+
+    # Check current version
+    local current_version=$(cat /etc/cbos/version 2>/dev/null || echo "unknown")
+    log "Current version: $current_version"
+
+    # Check for updates (would query GitHub releases or internal repo)
+    # For now, just run package updates
+    log "Updating Alpine packages..."
+    apk update && apk upgrade
+
+    # Update container images
+    if command -v podman >/dev/null 2>&1; then
+        log "Updating container images..."
+        podman auto-update 2>/dev/null || true
+    fi
+
+    success "Update check complete"
+}
+
+# Command: backup
+cmd_backup() {
+    local backup_dir="/var/lib/cbos/backups/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$backup_dir"
+
+    log "Creating backup in $backup_dir..."
+
+    # Config backup
+    tar -czf "$backup_dir/config.tar.gz" -C /etc cbos/
+
+    # Data backup (optional, can be large)
+    if [ -d /var/lib/cbos ] && [ "$1" != "--no-data" ]; then
+        tar -czf "$backup_dir/data.tar.gz" -C /var/lib cbos/ --exclude='backups' --exclude='ai-models' --exclude='docker' 2>/dev/null || true
+    fi
+
+    # Module states
+    mkdir -p "$backup_dir/modules"
+    for m in "$MODULE_DIR"/*/; do
+        [ -d "$m" ] || continue
+        m=${m%/}
+        m=${m##*/}
+        cbos module status "$m" >/dev/null 2>&1 && touch "$backup_dir/modules/$m"
+    done
+
+    success "Backup created: $backup_dir"
+}
+
+# Command: restore
+cmd_restore() {
+    local backup_path="${1:-}"
+    [ -z "$backup_path" ] && { error "Backup path required"; exit 1; }
+    [ -d "$backup_path" ] || { error "Backup not found: $backup_path"; exit 1; }
+
+    warn "This will restore configuration from $backup_path"
+    read -p "Continue? [y/N] " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] || { error "Cancelled"; exit 1; }
+
+    log "Restoring from $backup_path..."
+
+    # Restore config
+    tar -xzf "$backup_path/config.tar.gz" -C /
+
+    # Restore module states
+    if [ -d "$backup_path/modules" ]; then
+        for m in "$backup_path/modules"/*; do
+            [ -f "$m" ] || continue
+            m=${m##*/}
+            cbos install "$m"
+        done
+    fi
+
+    success "Restore complete. Reboot recommended."
+}
+
+# Command: diagnose
+cmd_diagnose() {
+    header "=== CBOS Diagnostics ==="
+    echo
+
+    # Hardware detection
+    if [ -f "$PROJECT_ROOT/src/core/hardware-detect.sh" ]; then
+        "$PROJECT_ROOT/src/core/hardware-detect.sh" compatibility
+    fi
+
+    echo
+
+    # System health
+    log "System health checks:"
+
+    # Disk health
+    for disk in /dev/mmcblk* /dev/nvme* /dev/sd*; do
+        [ -b "$disk" ] || continue
+        if command -v smartctl >/dev/null 2>&1; then
+            smartctl -H "$disk" 2>/dev/null | grep -q "PASSED" && echo "  ✓ $disk: SMART OK" || echo "  ⚠ $disk: SMART check failed"
+        fi
+    done
+
+    # Service health
+    for svc in sshd iwd systemd-networkd; do
+        systemctl is-active --quiet "$svc" && echo "  ✓ $svc: running" || echo "  ✗ $svc: NOT RUNNING"
+    done
+
+    # Network connectivity
+    ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && echo "  ✓ Internet: reachable" || echo "  ✗ Internet: unreachable"
+
+    # DNS
+    nslookup google.com >/dev/null 2>&1 && echo "  ✓ DNS: working" || echo "  ✗ DNS: not working"
+
+    # Certificate expiry (if dashboard enabled)
+    if [ -f /etc/ssl/cbos/dashboard.crt ]; then
+        local expiry=$(openssl x509 -enddate -noout -in /etc/ssl/cbos/dashboard.crt 2>/dev/null | cut -d= -f2)
+        echo "  ✓ Dashboard cert expires: $expiry"
+    fi
+}
+
+# Command: hardware
+cmd_hardware() {
+    if [ -f "$PROJECT_ROOT/src/core/hardware-detect.sh" ]; then
+        "$PROJECT_ROOT/src/core/hardware-detect.sh" json | jq .
+    else
+        error "Hardware detection not available"
+    fi
+}
+
+# Command: dashboard
+cmd_dashboard() {
+    local action="${1:-status}"
+
+    case "$action" in
+        status)
+            if systemctl is-active --quiet cbos-dashboard; then
+                local port=$(grep 'port:' /etc/cbos/config.yaml | cut -d' ' -f2)
+                local ip=$(ip route get 8.8.8.8 | awk '{print $7; exit}')
+                success "Dashboard running at https://$ip:$port"
+            else
+                warn "Dashboard not running"
+            fi
+            ;;
+        start|stop|restart|enable|disable)
+            systemctl "$action" cbos-dashboard
+            success "Dashboard $action completed"
+            ;;
+        logs)
+            journalctl -u cbos-dashboard -f
+            ;;
+        open)
+            local port=$(grep 'port:' /etc/cbos/config.yaml | cut -d' ' -f2)
+            local ip=$(ip route get 8.8.8.8 | awk '{print $7; exit}')
+            xdg-open "https://$ip:$port" 2>/dev/null || echo "Open https://$ip:$port in your browser"
+            ;;
+        *)
+            error "Unknown action: $action"
+            echo "Usage: cbos dashboard {status|start|stop|restart|enable|disable|logs|open}"
+            exit 1
+            ;;
+    esac
+}
+
+# Helper: update config module list
+update_config_module() {
+    local module="$1"
+    local enable="$2"
+
+    if [ ! -f "$CONFIG_FILE" ]; then
+        return
+    fi
+
+    # Simple approach: recreate modules section
+    local modules_line=$(grep -n '^modules:' "$CONFIG_FILE" | cut -d: -f1)
+    if [ -n "$modules_line" ]; then
+        # Get existing enabled modules
+        local enabled=$(sed -n "$((modules_line+1)),/^[^ ]/p" "$CONFIG_FILE" | grep 'enabled:' | cut -d' ' -f2-)
+        # This is simplified - in production use yq
+    fi
+}
+
+# Command: ai
+cmd_ai() {
+    local action="${1:-status}"
+
+    case "$action" in
+        status)
+            header "=== AI Module Status ==="
+            if systemctl is-active --quiet ollama; then
+                success "Ollama running"
+                ollama list 2>/dev/null || echo "  No models loaded"
+            else
+                warn "Ollama not running"
+            fi
+
+            if systemctl is-active --quiet open-webui; then
+                success "Open WebUI running"
+            else
+                warn "Open WebUI not running"
+            fi
+
+            # Show model storage
+            local model_dir=$(grep 'model_dir:' /etc/cbos/config.yaml | cut -d' ' -f2)
+            if [ -d "$model_dir" ]; then
+                echo
+                echo "Model storage: $model_dir"
+                du -sh "$model_dir"/* 2>/dev/null | sort -hr | head -10 | sed 's/^/  /'
+            fi
+            ;;
+        pull)
+            local model="${2:-}"
+            [ -z "$model" ] && { error "Model name required"; exit 1; }
+            log "Pulling model: $model"
+            ollama pull "$model"
+            ;;
+        rm|remove)
+            local model="${2:-}"
+            [ -z "$model" ] && { error "Model name required"; exit 1; }
+            log "Removing model: $model"
+            ollama rm "$model"
+            ;;
+        list)
+            ollama list 2>/dev/null || echo "No models installed"
+            ;;
+        serve)
+            local model="${2:-}"
+            [ -z "$model" ] && { error "Model name required"; exit 1; }
+            log "Starting inference server for: $model"
+            ollama serve "$model" &
+            ;;
+        stop)
+            log "Stopping AI services..."
+            systemctl stop ollama open-webui 2>/dev/null || true
+            ;;
+        *)
+            error "Unknown action: $action"
+            echo "Usage: cbos ai {status|pull|rm|list|serve|stop} [model]"
+            exit 1
+            ;;
+    esac
+}
+
+# Main command dispatcher
+load_config
+
+COMMAND="${1:-help}"
+shift || true
+
+case "$COMMAND" in
+    status) cmd_status ;;
+    services) cmd_services "$@" ;;
+    install) cmd_install "$@" ;;
+    remove) cmd_remove "$@" ;;
+    module) cmd_module "$@" ;;
+    update) cmd_update ;;
+    backup) cmd_backup "$@" ;;
+    restore) cmd_restore "$@" ;;
+    diagnose) cmd_diagnose ;;
+    hardware) cmd_hardware ;;
+    dashboard) cmd_dashboard "$@" ;;
+    ai) cmd_ai "$@" ;;
+    help|--help|-h)
+        cat <<EOF
+CBOS CLI v$VERSION - Chromebook Server OS Management
+
+Usage: cbos <command> [args...]
+
+Commands:
+  status              Show system overview (CPU, RAM, disk, services)
+  services [action]   Manage services (list/start/stop/restart/logs)
+  install <module>    Install a module (vpn, containers, storage, etc.)
+  remove <module>     Remove a module
+  module <action>     Module management (list/status/info/configure)
+  update              Check and apply system updates
+  backup [--no-data]  Create configuration backup
+  restore <path>      Restore from backup
+  diagnose            Run system diagnostics
+  hardware            Show detailed hardware information
+  dashboard <action>  Manage web dashboard (status/start/stop/logs/open)
+  ai <action>         AI module management (status/pull/rm/list/serve/stop)
+
+Module Examples:
+  cbos install vpn           # Install WireGuard/OpenVPN/Tailscale
+  cbos install containers    # Install Podman/Docker
+  cbos install storage       # Install Samba/NFS/SFTP
+  cbos install web           # Install Nginx/Caddy
+  cbos install proxy         # Install proxy/DNS filtering
+  cbos install ai            # Install Ollama/Open WebUI
+  cbos install monitoring    # Install Prometheus/Grafana
+
+Examples:
+  cbos status
+  cbos services restart nginx
+  cbos install vpn
+  cbos module configure vpn
+  cbos ai pull llama3:8b
+  cbos backup
+  cbos diagnose
+EOF
+        ;;
+    *)
+        error "Unknown command: $COMMAND"
+        echo "Run 'cbos help' for usage"
+        exit 1
+        ;;
+esac

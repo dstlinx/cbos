@@ -1,0 +1,149 @@
+name: ai
+version: "1.0.0"
+description: "AI inference stack with Ollama, llama.cpp, and Open WebUI"
+category: services
+maintainer: "CBOS Team"
+license: "MIT"
+
+dependencies:
+  required:
+    - podman
+    - python3
+    - curl
+    - jq
+  optional:
+    - nvidia-container-toolkit
+    - intel-gpu-tools
+
+provides:
+  services:
+    - ollama
+    - open-webui
+  commands:
+    - ollama
+    - llama.cpp
+    - cbos-ai
+  api_endpoints:
+    - "http://localhost:11434"  # Ollama API
+    - "http://localhost:8080"   # Open WebUI
+
+resources:
+  min_ram_mb: 2048
+  recommended_ram_mb: 8192
+  min_disk_gb: 10
+  recommended_disk_gb: 50
+
+hardware_detection:
+  cpu_features:
+    - avx2
+    - amx
+    - neon
+    - avx512
+  gpu_vendors:
+    - nvidia
+    - amd
+    - intel
+
+model_recommendations:
+  - ram_mb: 2048
+    models: []
+    note: "Insufficient RAM for local inference"
+  - ram_mb: 4096
+    models:
+      - "tinyllama:1.1b-q4"
+      - "phi-2:2.7b-q4"
+    quantization: "q4"
+  - ram_mb: 8192
+    models:
+      - "llama3:8b-q4"
+      - "phi3:mini-q4"
+      - "gemma:2b-q4"
+    quantization: "q4"
+  - ram_mb: 16384
+    models:
+      - "llama3:70b-q4"
+      - "mixtral:8x7b-q4"
+      - "llama3:8b-q8"
+    quantization: "q4"
+  - ram_mb: 32768
+    models:
+      - "llama3:70b-q8"
+      - "mixtral:8x7b-q6"
+      - "deepseek-coder:33b-q4"
+    quantization: "q4-q6"
+
+config_schema:
+  model_storage_path:
+    type: string
+    default: "/var/lib/cbos/ai-models"
+    description: "Path to store downloaded models"
+  ollama_host:
+    type: string
+    default: "0.0.0.0"
+    description: "Ollama API bind address"
+  ollama_port:
+    type: integer
+    default: 11434
+    description: "Ollama API port"
+  open_webui_port:
+    type: integer
+    default: 8080
+    description: "Open WebUI port"
+  open_webui_host:
+    type: string
+    default: "0.0.0.0"
+    description: "Open WebUI bind address"
+  resource_limits:
+    ollama_memory_mb:
+      type: integer
+      default: 0
+      description: "Memory limit for Ollama (0 = unlimited)"
+    ollama_cpus:
+      type: string
+      default: ""
+      description: "CPU limit for Ollama (e.g., '4' or '0-3')"
+    open_webui_memory_mb:
+      type: integer
+      default: 2048
+      description: "Memory limit for Open WebUI"
+    open_webui_cpus:
+      type: string
+      default: "2"
+      description: "CPU limit for Open WebUI"
+  auth:
+    enabled:
+      type: boolean
+      default: true
+      description: "Enable authentication for Open WebUI"
+    secret_key:
+      type: string
+      default: ""
+      description: "Secret key for JWT tokens (auto-generated if empty)"
+  gpu:
+    enabled:
+      type: boolean
+      default: false
+      description: "Enable GPU acceleration"
+    vendor:
+      type: string
+      enum: ["nvidia", "amd", "intel", "auto"]
+      default: "auto"
+      description: "GPU vendor for acceleration"
+    device_ids:
+      type: string
+      default: "all"
+      description: "GPU device IDs to use (comma-separated or 'all')"
+
+subcommands:
+  - model-pull
+  - model-remove
+  - model-list
+  - model-serve
+  - model-stop
+  - recommend
+  - hardware-info
+
+hooks:
+  post_install: "configure.sh"
+  pre_remove: "remove.sh --confirm"
+  status: "status.sh"

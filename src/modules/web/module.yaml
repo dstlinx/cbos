@@ -1,0 +1,147 @@
+name: web
+version: "1.0.0"
+description: "Web server module with nginx, Caddy reverse proxy, static hosting, and ACME/Let's Encrypt SSL"
+author: "CBOS"
+license: "MIT"
+
+dependencies:
+  - base
+
+provides:
+  - nginx
+  - caddy
+  - acme.sh
+  - reverse-proxy
+  - static-hosting
+  - ssl-termination
+
+ports:
+  - 80
+  - 443
+  - 8080
+
+config_path: "/etc/cbos/modules/web.yaml"
+config_schema:
+  sites:
+    type: "array"
+    items:
+      type: "object"
+      required: ["name", "type"]
+      properties:
+        name:
+          type: "string"
+          pattern: "^[a-z0-9-]+$"
+        type:
+          type: "string"
+          enum: ["static", "proxy", "php"]
+        domain:
+          type: "string"
+          format: "hostname"
+        root:
+          type: "string"
+        upstream:
+          type: "string"
+        php_fpm:
+          type: "string"
+        ssl:
+          type: "object"
+          properties:
+            enabled:
+              type: "boolean"
+            email:
+              type: "string"
+              format: "email"
+            staging:
+              type: "boolean"
+        headers:
+          type: "object"
+          additionalProperties:
+            type: "string"
+        locations:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              proxy_pass:
+                type: "string"
+              root:
+                type: "string"
+              try_files:
+                type: "string"
+
+  nginx:
+    type: "object"
+    properties:
+      worker_processes:
+        type: "string"
+      worker_connections:
+        type: "integer"
+      keepalive_timeout:
+        type: "integer"
+      client_max_body_size:
+        type: "string"
+      gzip:
+        type: "boolean"
+      ssl_protocols:
+        type: "string"
+      ssl_ciphers:
+        type: "string"
+
+  caddy:
+    type: "object"
+    properties:
+      email:
+        type: "string"
+        format: "email"
+      acme_ca:
+        type: "string"
+      admin_addr:
+        type: "string"
+
+  acme:
+    type: "object"
+    properties:
+      email:
+        type: "string"
+        format: "email"
+      ca:
+        type: "string"
+        enum: ["letsencrypt", "zerossl", "buypass"]
+      staging:
+        type: "boolean"
+      dns_provider:
+        type: "string"
+
+scripts:
+  install: "install.sh"
+  remove: "remove.sh"
+  configure: "configure.sh"
+  status: "status.sh"
+
+hooks:
+  post_install:
+    - "rc-update add nginx default"
+    - "rc-update add caddy default"
+  pre_remove:
+    - "rc-service nginx stop"
+    - "rc-service caddy stop"
+    - "rc-update del nginx default"
+    - "rc-update del caddy default"
+
+files:
+  - "/etc/nginx/nginx.conf"
+  - "/etc/nginx/sites-enabled"
+  - "/etc/caddy/Caddyfile"
+  - "/etc/cbos/web/sites-enabled"
+  - "/usr/local/bin/cbos-web-gen"
+  - "/var/www"
+  - "/var/log/nginx"
+  - "/var/log/caddy"
+
+services:
+  - name: "nginx"
+    enabled: true
+  - name: "caddy"
+    enabled: true

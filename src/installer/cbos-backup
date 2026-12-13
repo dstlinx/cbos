@@ -1,0 +1,680 @@
+#!/bin/bash
+# CBOS Backup/Restore Utility
+# Handles config, data, and full system backups with encryption
+
+set -euo pipefail
+
+VERSION="1.0.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+log() { echo -e "${BLUE}[INFO]${NC} $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
+error() { echo -e "${RED}[ERROR]${NC} $*"; }
+success() { echo -e "${GREEN}[OK]${NC} $*"; }
+
+# Configuration
+CONFIG_DIR="/etc/cbos"
+DATA_DIR="/var/lib/cbos"
+BACKUP_DIR="/var/lib/cbos/backups"
+AGE_KEY_FILE="${AGE_KEY_FILE:-/etc/cbos/backup.age.key}"
+EXCLUDE_PATTERNS=(
+    "*/docker/*"
+    "*/ai-models/*"
+    "*/backups/*"
+    "*/podman/*"
+    "*/containers/*"
+    "*.log"
+    "*.tmp"
+    "*.cache"
+)
+
+usage() {
+    cat <<EOF
+CBOS Backup/Restore Utility v$VERSION
+
+Usage: cbos-backup <COMMAND> [OPTIONS]
+
+Commands:
+  create [type]      Create backup (config|data|full)
+  list               List available backups
+  restore <backup>   Restore from backup
+  verify <backup>    Verify backup integrity
+  schedule           Setup automatic backup schedule
+  cleanup            Remove old backups per retention policy
+
+Backup Types:
+  config             Backup /etc/cbos (encrypted)
+  data               Backup /var/lib/cbos (excludes docker, ai-models, backups)
+  full               Full system backup (rootfs + data)
+
+Options:
+  --output DIR       Backup output directory (default: $BACKUP_DIR)
+  --age-key FILE     Age encryption key file (default: $AGE_KEY_FILE)
+  --retention N      Retention count for cleanup (default: 7 config, 4 data, 2 full)
+  --compress         Compression: zstd|gzip|none (default: zstd)
+  --yes              Non-interactive mode
+  --help             Show this help
+
+Examples:
+  cbos-backup create config
+  cbos-backup create data --output /mnt/backup
+  cbos-backup create full --compress gzip
+  cbos-backup list
+  cbos-backup restore cbos-config-20240115-120000.tar.zst.age
+  cbos-backup schedule
+EOF
+}
+
+# Ensure backup directory exists
+ensure_backup_dir() {
+    local dir="${1:-$BACKUP_DIR}"
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+}
+
+# Generate age key if not exists
+ensure_age_key() {
+    local key_file="${1:-$AGE_KEY_FILE}"
+
+    if [ ! -f "$key_file" ]; then
+        log "Generating new age encryption key..."
+        mkdir -p "$(dirname "$key_file")"
+        age-keygen -o "$key_file"
+        chmod 600 "$key_file"
+        success "Age key generated: $key_file"
+        warn "IMPORTANT: Backup this key file securely! It is required for restore."
+    fi
+
+    # Export public key for reference
+    local pub_key="${key_file}.pub"
+    if [ ! -f "$pub_key" ]; then
+        age-keygen -y "$key_file" > "$pub_key"
+    fi
+}
+
+# Build tar exclude arguments
+build_exclude_args() {
+    local args=()
+    for pattern in "${EXCLUDE_PATTERNS[@]}"; do
+        args+=("--exclude=$pattern")
+    done
+    echo "${args[@]}"
+}
+
+# Create config backup
+create_config_backup() {
+    local output_dir="${1:-$BACKUP_DIR}"
+    local compress="${2:-zstd}"
+    local age_key="${3:-$AGE_KEY_FILE}"
+
+    ensure_backup_dir "$output_dir"
+    ensure_age_key "$age_key"
+
+    local timestamp=$(date +%Y%m%d-%H%M%S)
+    local backup_name="cbos-config-$timestamp"
+    local temp_tar="/tmp/$backup_name.tar"
+    local final_backup="$output_dir/$backup_name.tar.$compress.age"
+
+    log "Creating config backup: $backup_name"
+
+    # Create tarball
+    tar -cf "$temp_tar" -C /etc cbos 2>/dev/null || {
+        error "Failed to create config tarball"
+        return 1
+    }
+
+    # Compress
+    case "$compress" in
+        zstd)
+            zstd -19 "$temp_tar" -o "$temp_tar.zst"
+            temp_tar="$temp_tar.zst"
+            ;;
+        gzip)
+            gzip -9 "$temp_tar"
+            temp_tar="$temp_tar.gz"
+            ;;
+        none)
+            ;;
+        *)
+            error "Unknown compression: $compress"
+            return 1
+            ;;
+    esac
+
+    # Encrypt with age
+    log "Encrypting backup..."
+    age -r "$(cat "${age_key}.pub")" -o "$final_backup" "$temp_tar" || {
+        error "Encryption failed"
+        rm -f "$temp_tar"
+        return 1
+    }
+
+    # Cleanup
+    rm -f "$temp_tar"
+
+    # Verify
+    verify_backup "$final_backup" "$age_key" || return 1
+
+    success "Config backup created: $final_backup"
+    echo "$final_backup"
+}
+
+# Create data backup
+create_data_backup() {
+    local output_dir="${1:-$BACKUP_DIR}"
+    local compress="${2:-zstd}"
+    local age_key="${3:-$AGE_KEY_FILE}"
+
+    ensure_backup_dir "$output_dir"
+    ensure_age_key "$age_key"
+
+    local timestamp=$(date +%Y%m%d-%H%M%S)
+    local backup_name="cbos-data-$timestamp"
+    local temp_tar="/tmp/$backup_name.tar"
+    local final_backup="$output_dir/$backup_name.tar.$compress.age"
+
+    log "Creating data backup: $backup_name"
+
+    # Build exclude args
+    local exclude_args=$(build_exclude_args)
+
+    # Create tarball with excludes
+    eval "tar $exclude_args -cf \"$temp_tar\" -C /var/lib cbos 2>/dev/null" || {
+        error "Failed to create data tarball"
+        return 1
+    }
+
+    # Compress
+    case "$compress" in
+        zstd)
+            zstd -19 "$temp_tar" -o "$temp_tar.zst"
+            temp_tar="$temp_tar.zst"
+            ;;
+        gzip)
+            gzip -9 "$temp_tar"
+            temp_tar="$temp_tar.gz"
+            ;;
+        none)
+            ;;
+        *)
+            error "Unknown compression: $compress"
+            return 1
+            ;;
+    esac
+
+    # Encrypt with age
+    log "Encrypting backup..."
+    age -r "$(cat "${age_key}.pub")" -o "$final_backup" "$temp_tar" || {
+        error "Encryption failed"
+        rm -f "$temp_tar"
+        return 1
+    }
+
+    # Cleanup
+    rm -f "$temp_tar"
+
+    # Verify
+    verify_backup "$final_backup" "$age_key" || return 1
+
+    success "Data backup created: $final_backup"
+    echo "$final_backup"
+}
+
+# Create full system backup
+create_full_backup() {
+    local output_dir="${1:-$BACKUP_DIR}"
+    local compress="${2:-zstd}"
+    local age_key="${3:-$AGE_KEY_FILE}"
+
+    ensure_backup_dir "$output_dir"
+    ensure_age_key "$age_key"
+
+    local timestamp=$(date +%Y%m%d-%H%M%S)
+    local backup_name="cbos-full-$timestamp"
+    local temp_tar="/tmp/$backup_name.tar"
+    local final_backup="$output_dir/$backup_name.tar.$compress.age"
+
+    log "Creating full system backup: $backup_name"
+    warn "This will take a while and requires sufficient disk space..."
+
+    # Get rootfs partition
+    local root_device=$(findmnt -no SOURCE /)
+    local root_uuid=$(blkid -o value -s UUID "$root_device")
+
+    # Create tarball of entire rootfs (excluding runtime dirs)
+    tar --exclude=/proc --exclude=/sys --exclude=/dev --exclude=/run \
+        --exclude=/tmp --exclude=/var/tmp --exclude=/var/cache \
+        --exclude=/var/lib/cbos/backups --exclude=/var/lib/cbos/docker \
+        --exclude=/var/lib/cbos/ai-models --exclude=/var/lib/cbos/podman \
+        --exclude=/var/lib/cbos/containers \
+        -cf "$temp_tar" -C / . 2>/dev/null || {
+        error "Failed to create full system tarball"
+        return 1
+    }
+
+    # Compress
+    case "$compress" in
+        zstd)
+            zstd -19 "$temp_tar" -o "$temp_tar.zst"
+            temp_tar="$temp_tar.zst"
+            ;;
+        gzip)
+            gzip -9 "$temp_tar"
+            temp_tar="$temp_tar.gz"
+            ;;
+        none)
+            ;;
+        *)
+            error "Unknown compression: $compress"
+            return 1
+            ;;
+    esac
+
+    # Encrypt with age
+    log "Encrypting backup..."
+    age -r "$(cat "${age_key}.pub")" -o "$final_backup" "$temp_tar" || {
+        error "Encryption failed"
+        rm -f "$temp_tar"
+        return 1
+    }
+
+    # Cleanup
+    rm -f "$temp_tar"
+
+    # Verify
+    verify_backup "$final_backup" "$age_key" || return 1
+
+    success "Full system backup created: $final_backup"
+    echo "$final_backup"
+}
+
+# Verify backup integrity
+verify_backup() {
+    local backup_file="$1"
+    local age_key="${2:-$AGE_KEY_FILE}"
+
+    log "Verifying backup: $(basename "$backup_file")"
+
+    if [ ! -f "$backup_file" ]; then
+        error "Backup file not found: $backup_file"
+        return 1
+    fi
+
+    # Test decryption
+    local temp_output="/tmp/backup-verify-$$"
+    age -d -i "$age_key" -o "$temp_output" "$backup_file" 2>/dev/null || {
+        error "Decryption failed - wrong key or corrupted backup"
+        rm -f "$temp_output"
+        return 1
+    }
+
+    # Test tar integrity
+    if tar -tf "$temp_output" >/dev/null 2>&1; then
+        success "Backup verified: $(basename "$backup_file")"
+        rm -f "$temp_output"
+        return 0
+    else
+        # Try compressed
+        if zstd -d "$temp_output" 2>/dev/null | tar -tf - >/dev/null 2>&1; then
+            success "Backup verified (compressed): $(basename "$backup_file")"
+            rm -f "$temp_output"
+            return 0
+        elif gzip -d "$temp_output" 2>/dev/null | tar -tf - >/dev/null 2>&1; then
+            success "Backup verified (gzip): $(basename "$backup_file")"
+            rm -f "$temp_output"
+            return 0
+        fi
+        error "Tarball integrity check failed"
+        rm -f "$temp_output"
+        return 1
+    fi
+}
+
+# List backups
+list_backups() {
+    local backup_dir="${1:-$BACKUP_DIR}"
+
+    echo "=== CBOS Backups in $backup_dir ==="
+    echo
+
+    if [ ! -d "$backup_dir" ]; then
+        warn "Backup directory does not exist: $backup_dir"
+        return 0
+    fi
+
+    local configs=$(find "$backup_dir" -name "cbos-config-*.tar.*.age" -type f 2>/dev/null | sort -r)
+    local datas=$(find "$backup_dir" -name "cbos-data-*.tar.*.age" -type f 2>/dev/null | sort -r)
+    local fulls=$(find "$backup_dir" -name "cbos-full-*.tar.*.age" -type f 2>/dev/null | sort -r)
+
+    echo "--- Config Backups ---"
+    if [ -n "$configs" ]; then
+        echo "$configs" | while read -r f; do
+            local size=$(du -h "$f" | cut -f1)
+            local date=$(basename "$f" | sed 's/cbos-config-\(.*\)\.tar.*/\1/' | sed 's/-/ /' | sed 's/-/:/g')
+            echo "  $(basename "$f")  [$size]  $date"
+        done
+    else
+        echo "  (none)"
+    fi
+
+    echo
+    echo "--- Data Backups ---"
+    if [ -n "$datas" ]; then
+        echo "$datas" | while read -r f; do
+            local size=$(du -h "$f" | cut -f1)
+            local date=$(basename "$f" | sed 's/cbos-data-\(.*\)\.tar.*/\1/' | sed 's/-/ /' | sed 's/-/:/g')
+            echo "  $(basename "$f")  [$size]  $date"
+        done
+    else
+        echo "  (none)"
+    fi
+
+    echo
+    echo "--- Full System Backups ---"
+    if [ -n "$fulls" ]; then
+        echo "$fulls" | while read -r f; do
+            local size=$(du -h "$f" | cut -f1)
+            local date=$(basename "$f" | sed 's/cbos-full-\(.*\)\.tar.*/\1/' | sed 's/-/ /' | sed 's/-/:/g')
+            echo "  $(basename "$f")  [$size]  $date"
+        done
+    else
+        echo "  (none)"
+    fi
+}
+
+# Restore backup
+restore_backup() {
+    local backup_file="$1"
+    local target_dir="${2:-/}"
+    local age_key="${3:-$AGE_KEY_FILE}"
+    local selective="${4:-false}"
+
+    log "Restoring from: $(basename "$backup_file")"
+
+    if [ ! -f "$backup_file" ]; then
+        error "Backup file not found: $backup_file"
+        return 1
+    fi
+
+    # Verify first
+    verify_backup "$backup_file" "$age_key" || return 1
+
+    # Decrypt
+    local temp_tar="/tmp/restore-$$"
+    log "Decrypting backup..."
+    age -d -i "$age_key" -o "$temp_tar" "$backup_file" || {
+        error "Decryption failed"
+        return 1
+    }
+
+    # Decompress if needed
+    if [[ "$backup_file" == *.zst.age ]]; then
+        log "Decompressing (zstd)..."
+        zstd -d "$temp_tar" -o "$temp_tar.tar"
+        temp_tar="$temp_tar.tar"
+    elif [[ "$backup_file" == *.gz.age ]]; then
+        log "Decompressing (gzip)..."
+        gzip -d "$temp_tar"
+        temp_tar="$temp_tar.tar"
+    fi
+
+    # Extract
+    log "Extracting to $target_dir..."
+    if [ "$selective" = "true" ]; then
+        # Interactive selective restore would go here
+        warn "Selective restore not yet implemented, extracting all"
+    fi
+
+    tar -xf "$temp_tar" -C "$target_dir" || {
+        error "Extraction failed"
+        rm -f "$temp_tar"
+        return 1
+    }
+
+    rm -f "$temp_tar"
+
+    success "Restore complete"
+}
+
+# Setup backup schedule
+setup_schedule() {
+    log "Setting up automatic backup schedule..."
+
+    # Create systemd timer units
+    cat > /etc/systemd/system/cbos-backup-config.service <<EOF
+[Unit]
+Description=CBOS Config Backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cbos-backup create config --yes
+User=root
+EOF
+
+    cat > /etc/systemd/system/cbos-backup-config.timer <<EOF
+[Unit]
+Description=Daily CBOS Config Backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+EOF
+
+    cat > /etc/systemd/system/cbos-backup-data.service <<EOF
+[Unit]
+Description=CBOS Data Backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cbos-backup create data --yes
+User=root
+EOF
+
+    cat > /etc/systemd/system/cbos-backup-data.timer <<EOF
+[Unit]
+Description=Weekly CBOS Data Backup
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=2h
+
+[Install]
+WantedBy=timers.target
+EOF
+
+    cat > /etc/systemd/system/cbos-backup-cleanup.service <<EOF
+[Unit]
+Description=CBOS Backup Cleanup
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cbos-backup cleanup --yes
+User=root
+EOF
+
+    cat > /etc/systemd/system/cbos-backup-cleanup.timer <<EOF
+[Unit]
+Description=Weekly CBOS Backup Cleanup
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=3h
+
+[Install]
+WantedBy=timers.target
+EOF
+
+    # Enable and start timers
+    systemctl daemon-reload
+    systemctl enable --now cbos-backup-config.timer
+    systemctl enable --now cbos-backup-data.timer
+    systemctl enable --now cbos-backup-cleanup.timer
+
+    success "Backup schedule configured:"
+    echo "  Config: Daily"
+    echo "  Data: Weekly"
+    echo "  Cleanup: Weekly"
+    echo
+    echo "Check status: systemctl list-timers | grep cbos-backup"
+}
+
+# Cleanup old backups
+cleanup_backups() {
+    local backup_dir="${1:-$BACKUP_DIR}"
+    local config_retention="${2:-7}"
+    local data_retention="${3:-4}"
+    local full_retention="${4:-2}"
+
+    log "Cleaning up old backups in $backup_dir..."
+
+    if [ ! -d "$backup_dir" ]; then
+        warn "Backup directory does not exist"
+        return 0
+    fi
+
+    # Config backups
+    find "$backup_dir" -name "cbos-config-*.tar.*.age" -type f | sort -r | tail -n +$((config_retention + 1)) | while read -r f; do
+        log "Removing old config backup: $(basename "$f")"
+        rm -f "$f"
+    done
+
+    # Data backups
+    find "$backup_dir" -name "cbos-data-*.tar.*.age" -type f | sort -r | tail -n +$((data_retention + 1)) | while read -r f; do
+        log "Removing old data backup: $(basename "$f")"
+        rm -f "$f"
+    done
+
+    # Full backups
+    find "$backup_dir" -name "cbos-full-*.tar.*.age" -type f | sort -r | tail -n +$((full_retention + 1)) | while read -r f; do
+        log "Removing old full backup: $(basename "$f")"
+        rm -f "$f"
+    done
+
+    success "Cleanup complete"
+}
+
+# Main command dispatcher
+parse_args() {
+    COMMAND=""
+    BACKUP_TYPE=""
+    OUTPUT_DIR="$BACKUP_DIR"
+    AGE_KEY="$AGE_KEY_FILE"
+    COMPRESS="zstd"
+    RETENTION_CONFIG=7
+    RETENTION_DATA=4
+    RETENTION_FULL=2
+    YES=false
+    SELECTIVE=false
+
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            create|list|restore|verify|schedule|cleanup)
+                COMMAND="$1"
+                shift
+                ;;
+            config|data|full)
+                BACKUP_TYPE="$1"
+                shift
+                ;;
+            --output)
+                OUTPUT_DIR="$2"
+                shift 2
+                ;;
+            --age-key)
+                AGE_KEY="$2"
+                shift 2
+                ;;
+            --compress)
+                COMPRESS="$2"
+                shift 2
+                ;;
+            --retention)
+                RETENTION_CONFIG="$2"
+                RETENTION_DATA="$2"
+                RETENTION_FULL="$2"
+                shift 2
+                ;;
+            --retention-config)
+                RETENTION_CONFIG="$2"
+                shift 2
+                ;;
+            --retention-data)
+                RETENTION_DATA="$2"
+                shift 2
+                ;;
+            --retention-full)
+                RETENTION_FULL="$2"
+                shift 2
+                ;;
+            --yes)
+                YES=true
+                shift
+                ;;
+            --selective)
+                SELECTIVE=true
+                shift
+                ;;
+            --help)
+                usage
+                exit 0
+                ;;
+            *)
+                if [ -z "$COMMAND" ] && [[ "$1" == cbos-*.age ]]; then
+                    BACKUP_FILE="$1"
+                    shift
+                else
+                    error "Unknown option: $1"
+                    usage
+                    exit 1
+                fi
+                ;;
+        esac
+    done
+
+    [ -n "$COMMAND" ] || { usage; exit 1; }
+}
+
+main() {
+    parse_args "$@"
+
+    case "$COMMAND" in
+        create)
+            case "${BACKUP_TYPE:-config}" in
+                config) create_config_backup "$OUTPUT_DIR" "$COMPRESS" "$AGE_KEY" ;;
+                data) create_data_backup "$OUTPUT_DIR" "$COMPRESS" "$AGE_KEY" ;;
+                full) create_full_backup "$OUTPUT_DIR" "$COMPRESS" "$AGE_KEY" ;;
+                *) error "Unknown backup type: $BACKUP_TYPE"; exit 1 ;;
+            esac
+            ;;
+        list) list_backups "$OUTPUT_DIR" ;;
+        restore)
+            [ -n "${BACKUP_FILE:-}" ] || { error "Backup file required"; exit 1; }
+            restore_backup "$BACKUP_FILE" "/" "$AGE_KEY" "$SELECTIVE"
+            ;;
+        verify)
+            [ -n "${BACKUP_FILE:-}" ] || { error "Backup file required"; exit 1; }
+            verify_backup "$BACKUP_FILE" "$AGE_KEY"
+            ;;
+        schedule) setup_schedule ;;
+        cleanup) cleanup_backups "$OUTPUT_DIR" "$RETENTION_CONFIG" "$RETENTION_DATA" "$RETENTION_FULL" ;;
+    esac
+}
+
+main "$@"

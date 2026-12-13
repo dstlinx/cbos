@@ -1,0 +1,27 @@
+name: vpn
+version: 1.0.0
+description: VPN client and server management (WireGuard, OpenVPN, Tailscale, Headscale)
+category: networking
+profile: server
+depends: []
+provides:
+  - wireguard
+  - openvpn
+  - tailscale
+  - headscale
+config_file: /etc/cbos/modules/vpn.yaml
+services:
+  - wg-quick@wg0
+  - openvpn@server
+  - tailscaled
+  - headscale
+ports:
+  - 51820/udp  # WireGuard
+  - 1194/udp   # OpenVPN
+  - 41641/tcp  # Tailscale
+  - 8080/tcp   # Headscale API
+firewall_rules:
+  - "udp 51820 accept WireGuard"
+  - "udp 1194 accept OpenVPN"
+  - "tcp 41641 accept Tailscale"
+  - "tcp 8080 accept Headscale"

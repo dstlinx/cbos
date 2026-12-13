@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CBOS Dashboard</title>
+    <script src="https://unpkg.com/htmx.org@1.9.10" integrity="sha384-D1Kt99CQMDuVetoL1lrYwg5t+9QdHe7NLX/SoJYkXDFfX37iInKRy5xL+l8nOYc4" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.3/dist/cdn.min.js"></script>
+    <link rel="stylesheet" href="/static/style.css">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖥️</text></svg>">
+</head>
+<body x-data="app()" x-init="init()">
+    <div class="app">
+        <!-- Sidebar -->
+        <aside class="sidebar" :class="{ 'collapsed': sidebarCollapsed }">
+            <div class="sidebar-header">
+                <h1>CBOS</h1>
+                <button class="sidebar-toggle" @click="sidebarCollapsed = !sidebarCollapsed" aria-label="Toggle sidebar">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="3" y1="12" x2="21" y2="12"></line>
+                        <line x1="3" y1="6" x2="21" y2="6"></line>
+                        <line x1="3" y1="18" x2="21" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <nav class="sidebar-nav">
+                <a href="#" class="nav-item active" hx-get="/partials/overview" hx-target="#content" hx-swap="innerHTML" hx-push-url="true">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect></svg>
+                    <span>Overview</span>
+                </a>
+                <a href="#" class="nav-item" hx-get="/partials/services" hx-target="#content" hx-swap="innerHTML" hx-push-url="true">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
+                    <span>Services</span>
+                </a>
+                <a href="#" class="nav-item" hx-get="/partials/network" hx-target="#content" hx-swap="innerHTML" hx-push-url="true">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
+                    <span>Network</span>
+                </a>
+                <a href="#" class="nav-item" hx-get="/partials/storage" hx-target="#content" hx-swap="innerHTML" hx-push-url="true">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="12" x2="2" y2="12"></line><path d="M5.45 5.11L2 12l6 6 9-9-9-9z"></path></svg>
+                    <span>Storage</span>
+                </a>
+                <a href="#" class="nav-item" hx-get="/partials/ai" hx-target="#content" hx-swap="innerHTML" hx-push-url="true">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z"></path><path d="M12 6v6l4 2"></path></svg>
+                    <span>AI Models</span>
+                </a>
+                <a href="#" class="nav-item" hx-get="/partials/modules" hx-target="#content" hx-swap="innerHTML" hx-push-url="true">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    <span>Modules</span>
+                </a>
+                <a href="#" class="nav-item" hx-get="/partials/settings" hx-target="#content" hx-swap="innerHTML" hx-push-url="true">
+                    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                    <span>Settings</span>
+                </a>
+            </nav>
+            <div class="sidebar-footer">
+                <div class="version">v{{ .Version }}</div>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <header class="top-bar">
+                <div class="top-bar-left">
+                    <h2 id="page-title">System Overview</h2>
+                </div>
+                <div class="top-bar-right">
+                    <div class="status-indicator" :class="{ 'online': systemOnline }">
+                        <span class="status-dot"></span>
+                        <span>Online</span>
+                    </div>
+                    <button class="btn btn-secondary" @click="refreshAll">Refresh</button>
+                    <div class="user-menu">
+                        <span>{{ username }}</span>
+                        <button class="btn btn-ghost" @click="logout">Logout</button>
+                    </div>
+                </div>
+            </header>
+
+            <div id="content" class="content-area">
+                <!-- Dynamic content loaded via HTMX -->
+            </div>
+        </main>
+    </div>
+
+    <script>
+        function app() {
+            return {
+                sidebarCollapsed: false,
+                systemOnline: true,
+                username: 'cbos',
+                metricsInterval: null,
+
+                init() {
+                    // Load initial page
+                    this.loadPage('overview');
+                    // Start metrics polling
+                    this.startMetricsPolling();
+                    // Check auth
+                    this.checkAuth();
+                },
+
+                loadPage(page) {
+                    htmx.ajax('GET', '/partials/' + page, '#content');
+                    document.getElementById('page-title').textContent = page.charAt(0).toUpperCase() + page.slice(1);
+                    // Update active nav
+                    document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+                    document.querySelector('.nav-item[hx-get="/partials/' + page + '"]')?.classList.add('active');
+                },
+
+                startMetricsPolling() {
+                    this.metricsInterval = setInterval(() => this.fetchMetrics(), 2000);
+                    this.fetchMetrics();
+                },
+
+                async fetchMetrics() {
+                    try {
+                        const response = await fetch('/api/v1/system/metrics');
+                        const data = await response.json();
+                        this.updateMetricsDisplay(data);
+                        this.systemOnline = true;
+                    } catch (e) {
+                        this.systemOnline = false;
+                    }
+                },
+
+                updateMetricsDisplay(data) {
+                    // Update any visible metric cards
+                    document.querySelectorAll('[data-metric]').forEach(el => {
+                        const metric = el.dataset.metric;
+                        if (data[metric] !== undefined) {
+                            el.textContent = typeof data[metric] === 'number' ? data[metric].toFixed(1) : data[metric];
+                        }
+                    });
+
+                    // Memory
+                    const memEl = document.getElementById('mem-used');
+                    if (memEl && data.memory) {
+                        memEl.textContent = this.formatBytes(data.memory.used) + ' / ' + this.formatBytes(data.memory.total);
+                        const bar = document.getElementById('mem-bar');
+                        if (bar) bar.style.width = data.memory.percent + '%';
+                    }
+
+                    // Disk
+                    const diskEl = document.getElementById('disk-used');
+                    if (diskEl && data.disk) {
+                        diskEl.textContent = this.formatBytes(data.disk.used) + ' / ' + this.formatBytes(data.disk.total);
+                        const bar = document.getElementById('disk-bar');
+                        if (bar) bar.style.width = data.disk.percent + '%';
+                    }
+
+                    // CPU
+                    const cpuEl = document.getElementById('cpu-usage');
+                    if (cpuEl && data.cpu !== undefined) {
+                        cpuEl.textContent = data.cpu.toFixed(1) + '%';
+                        const bar = document.getElementById('cpu-bar');
+                        if (bar) bar.style.width = data.cpu + '%';
+                    }
+                },
+
+                formatBytes(bytes) {
+                    if (bytes === 0) return '0 B';
+                    const k = 1024;
+                    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+                    const i = Math.floor(Math.log(bytes) / Math.log(k));
+                    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+                },
+
+                async checkAuth() {
+                    try {
+                        await fetch('/api/v1/system', { credentials: 'include' });
+                    } catch {
+                        window.location.href = '/login';
+                    }
+                },
+
+                async logout() {
+                    await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' });
+                    window.location.href = '/login';
+                },
+
+                refreshAll() {
+                    htmx.trigger('#content', 'refresh');
+                    this.fetchMetrics();
+                }
+            };
+        }
+    </script>
+</body>
+</html>

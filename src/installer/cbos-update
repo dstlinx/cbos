@@ -1,0 +1,777 @@
+#!/bin/bash
+# CBOS Update Utility
+# Handles system updates with A/B rootfs, rollback, and module updates
+
+set -euo pipefail
+
+VERSION="1.0.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+log() { echo -e "${BLUE}[INFO]${NC} $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
+error() { echo -e "${RED}[ERROR]${NC} $*"; }
+success() { echo -e "${GREEN}[OK]${NC} $*"; }
+
+# Configuration
+GITHUB_REPO="${GITHUB_REPO:-cbos/cbos}"
+CURRENT_VERSION_FILE="/etc/cbos/version"
+UPDATE_STATE_FILE="/etc/cbos/update-state"
+BOOTLOADER_ENTRIES="/boot/loader/entries"
+GPG_KEY_ID="${GPG_KEY_ID:-}"
+AGE_KEY_FILE="${AGE_KEY_FILE:-/etc/cbos/backup.age.key}"
+
+# A/B partitions
+ROOT_A_LABEL="ROOT-A"
+ROOT_B_LABEL="ROOT-B"
+DATA_LABEL="DATA"
+BOOT_LABEL="BOOT"
+
+usage() {
+    cat <<EOF
+CBOS Update Utility v$VERSION
+
+Usage: cbos-update <COMMAND> [OPTIONS]
+
+Commands:
+  check              Check for available updates
+  apply              Download and apply update
+  rollback           Rollback to previous version
+  status             Show update status
+  module-update      Update podman images and migrate configs
+  config-backup      Backup /etc/cbos before update
+
+Options:
+  --profile PROFILE  Target profile: ultra-lite|server (default: auto-detect)
+  --version VER      Specific version to update to (default: latest)
+  --force            Force update even if version matches
+  --dry-run          Show what would be done without executing
+  --yes              Non-interactive mode
+  --help             Show this help
+
+Examples:
+  cbos-update check
+  cbos-update apply --version 1.2.0
+  cbos-update rollback
+  cbos-update module-update
+EOF
+}
+
+# Get current version
+get_current_version() {
+    if [ -f "$CURRENT_VERSION_FILE" ]; then
+        cat "$CURRENT_VERSION_FILE"
+    else
+        echo "unknown"
+    fi
+}
+
+# Get current profile
+get_current_profile() {
+    if [ -f /etc/cbos/config.yaml ]; then
+        grep "^profile:" /etc/cbos/config.yaml | awk '"'"'{print $2}'"'"' | tr -d '"'"'"'"'
+    else
+        echo "server"
+    fi
+}
+
+# Get active rootfs partition
+get_active_rootfs() {
+    local cmdline=$(cat /proc/cmdline)
+    local root_uuid=$(echo "$cmdline" | sed -n '"'"'s/.*root=\([^ ]*\).*/\1/p'"'"')
+    
+    if [ -n "$root_uuid" ]; then
+        local label=$(blkid -o value -s LABEL -U "$root_uuid" 2>/dev/null || echo "")
+        echo "$label"
+    else
+        findmnt -no SOURCE / | xargs -I{} blkid -o value -s LABEL {} 2>/dev/null || echo "ROOT-A"
+    fi
+}
+
+# Get inactive rootfs partition
+get_inactive_rootfs() {
+    local active=$(get_active_rootfs)
+    if [ "$active" = "ROOT-A" ]; then
+        echo "ROOT-B"
+    else
+        echo "ROOT-A"
+    fi
+}
+
+# Check GitHub releases for new version
+check_github_releases() {
+    local profile="${1:-$(get_current_profile)}"
+    local current_version=$(get_current_version)
+    
+    log "Checking GitHub releases for $profile profile..."
+    log "Current version: $current_version"
+    
+    local api_url="https://api.github.com/repos/$GITHUB_REPO/releases"
+    local releases=$(curl -sSL -H "Accept: application/vnd.github.v3+json" "$api_url" 2>/dev/null)
+    
+    if [ -z "$releases" ] || [ "$releases" = "[]" ]; then
+        error "Failed to fetch releases or no releases found"
+        return 1
+    fi
+    
+    local latest_version=$(echo "$releases" | jq -r --arg profile "$profile" '"'"'
+        .[] 
+        | select(.prerelease == false)
+        | select(.tag_name | test($profile))
+        | .tag_name
+        | ltrimstr("v")
+        | ltrimstr($profile + "-")
+    '"'"' | head -1)
+    
+    if [ -z "$latest_version" ] || [ "$latest_version" = "null" ]; then
+        warn "No releases found for profile: $profile"
+        return 1
+    fi
+    
+    log "Latest version: $latest_version"
+    
+    if [ "$current_version" = "$latest_version" ] && [ "${FORCE:-false}" = "false" ]; then
+        success "Already at latest version"
+        return 0
+    fi
+    
+    local release_info=$(echo "$releases" | jq -r --arg ver "$latest_version" --arg profile "$profile" '"'"'
+        .[] 
+        | select(.tag_name | test("v?" + $ver))
+        | select(.tag_name | test($profile))
+    '"'"')
+    
+    local assets=$(echo "$release_info" | jq -r '"'"'.assets[] | select(.name | test("rootfs|kernel|initramfs|\\.sig$|\\.sha256$")) | "\(.name) \(.browser_download_url)"'"'"')
+    
+    if [ -z "$assets" ]; then
+        error "No matching assets found in release"
+        return 1
+    fi
+    
+    echo "$latest_version"
+    echo "$assets"
+    return 0
+}
+
+# Verify GPG signature
+verify_gpg_signature() {
+    local file="$1"
+    local sig_file="${file}.sig"
+    
+    if [ ! -f "$sig_file" ]; then
+        error "Signature file not found: $sig_file"
+        return 1
+    fi
+    
+    log "Verifying GPG signature for $(basename "$file")..."
+    
+    if [ -n "$GPG_KEY_ID" ]; then
+        gpg --verify --keyring /etc/cbos/gpg-keys.gpg "$sig_file" "$file" 2>&1 | grep -q "Good signature" || {
+            error "GPG verification failed"
+            return 1
+        }
+    else
+        gpg --verify "$sig_file" "$file" 2>&1 | grep -q "Good signature" || {
+            error "GPG verification failed"
+            return 1
+        }
+    fi
+    
+    success "GPG signature verified"
+    return 0
+}
+
+# Verify SHA256 checksum
+verify_sha256() {
+    local file="$1"
+    local sha256_file="${file}.sha256"
+    
+    if [ ! -f "$sha256_file" ]; then
+        sha256_file="$(dirname "$file")/SHA256SUMS"
+        if [ ! -f "$sha256_file" ]; then
+            warn "No SHA256 checksum file found"
+            return 0
+        fi
+    fi
+    
+    log "Verifying SHA256 checksum..."
+    local expected=$(grep "$(basename "$file")" "$sha256_file" | awk '"'"'{print $1}'"'"')
+    
+    if [ -z "$expected" ]; then
+        warn "No checksum entry for $(basename "$file")"
+        return 0
+    fi
+    
+    local actual=$(sha256sum "$file" | awk '"'"'{print $1}'"'"')
+    
+    if [ "$expected" != "$actual" ]; then
+        error "SHA256 mismatch: expected $expected, got $actual"
+        return 1
+    fi
+    
+    success "SHA256 checksum verified"
+    return 0
+}
+
+# Download update assets
+download_assets() {
+    local version="$1"
+    local profile="$2"
+    local temp_dir="$3"
+    
+    log "Downloading update assets for version $version..."
+    
+    mkdir -p "$temp_dir"
+    cd "$temp_dir"
+    
+    local assets
+    if ! assets=$(check_github_releases "$profile" | tail -n +2); then
+        error "Failed to get release assets"
+        return 1
+    fi
+    
+    echo "$assets" | while read -r name url; do
+        [ -z "$name" ] && continue
+        log "Downloading $name..."
+        curl -sSL -o "$name" "$url" || {
+            error "Failed to download $name"
+            return 1
+        }
+    done
+    
+    success "All assets downloaded to $temp_dir"
+    return 0
+}
+
+# Verify all downloaded assets
+verify_assets() {
+    local temp_dir="$1"
+    
+    log "Verifying downloaded assets..."
+    
+    cd "$temp_dir"
+    
+    for file in *.tar.zst *.img *.sig *.sha256; do
+        [ -f "$file" ] || continue
+        
+        if [[ "$file" == *.sig ]]; then
+            local target="${file%.sig}"
+            if [ -f "$target" ]; then
+                verify_gpg_signature "$target" || return 1
+            fi
+        fi
+        
+        if [[ "$file" != *.sig ]] && [[ "$file" != *.sha256 ]]; then
+            verify_sha256 "$file" || return 1
+        fi
+    done
+    
+    success "All assets verified"
+    return 0
+}
+
+# Backup config before update
+backup_config() {
+    local backup_dir="${1:-/var/lib/cbos/backups/pre-update-$(date +%Y%m%d-%H%M%S)}"
+    
+    log "Backing up configuration to $backup_dir..."
+    
+    mkdir -p "$backup_dir"
+    
+    if [ -d /etc/cbos ]; then
+        tar -czf "$backup_dir/cbos-config.tar.gz" -C /etc cbos 2>/dev/null || true
+    fi
+    
+    if [ -d "$BOOTLOADER_ENTRIES" ]; then
+        cp -r "$BOOTLOADER_ENTRIES" "$backup_dir/bootloader-entries" 2>/dev/null || true
+    fi
+    
+    get_current_version > "$backup_dir/version.txt" 2>/dev/null || echo "unknown" > "$backup_dir/version.txt"
+    get_active_rootfs > "$backup_dir/active-rootfs.txt"
+    
+    success "Config backed up to $backup_dir"
+    echo "$backup_dir"
+}
+
+# Apply A/B rootfs update
+apply_rootfs_update() {
+    local temp_dir="$1"
+    local profile="$2"
+    local version="$3"
+    
+    local inactive_rootfs=$(get_inactive_rootfs)
+    local inactive_device=$(blkid -L "$inactive_rootfs" 2>/dev/null)
+    
+    if [ -z "$inactive_device" ]; then
+        error "Inactive rootfs partition not found: $inactive_rootfs"
+        return 1
+    fi
+    
+    log "Applying update to inactive partition: $inactive_device ($inactive_rootfs)"
+    
+    local rootfs_tarball=$(find "$temp_dir" -name "*rootfs*.tar.zst" | head -1)
+    
+    if [ ! -f "$rootfs_tarball" ]; then
+        error "Rootfs tarball not found in $temp_dir"
+        return 1
+    fi
+    
+    local mount_point="/mnt/cbos-update-root"
+    mkdir -p "$mount_point"
+    
+    log "Mounting $inactive_device to $mount_point..."
+    mount "$inactive_device" "$mount_point" || {
+        error "Failed to mount inactive partition"
+        return 1
+    }
+    
+    log "Extracting rootfs..."
+    tar -I zstd -xf "$rootfs_tarball" -C "$mount_point" || {
+        error "Failed to extract rootfs"
+        umount "$mount_point"
+        return 1
+    }
+    
+    local boot_device=$(blkid -L "$BOOT_LABEL" 2>/dev/null)
+    if [ -n "$boot_device" ]; then
+        local boot_mount="/mnt/cbos-update-boot"
+        mkdir -p "$boot_mount"
+        mount "$boot_device" "$boot_mount" 2>/dev/null || true
+        
+        log "Updating kernel and initramfs..."
+        find "$temp_dir" -name "vmlinuz*" -exec cp {} "$boot_mount/" \;
+        find "$temp_dir" -name "initramfs*" -exec cp {} "$boot_mount/" \;
+        find "$temp_dir" -name "dtb" -type d -exec cp -r {} "$boot_mount/" \;
+        
+        umount "$boot_mount" 2>/dev/null || true
+    fi
+    
+    echo "$version" > "$mount_point/etc/cbos/version"
+    echo "$profile" > "$mount_point/etc/cbos/profile"
+    
+    update_bootloader_entry "$inactive_rootfs" "$version" "$profile"
+    
+    umount "$mount_point"
+    
+    success "Rootfs update applied to $inactive_rootfs"
+    return 0
+}
+
+# Update bootloader entry
+update_bootloader_entry() {
+    local rootfs_label="$1"
+    local version="$2"
+    local profile="$3"
+    
+    log "Updating bootloader for $rootfs_label..."
+    
+    local root_uuid=$(blkid -o value -s UUID -L "$rootfs_label" 2>/dev/null)
+    if [ -z "$root_uuid" ]; then
+        warn "Could not get UUID for $rootfs_label"
+        return 1
+    fi
+    
+    local boot_device=$(blkid -L "$BOOT_LABEL" 2>/dev/null)
+    if [ -z "$boot_device" ]; then
+        warn "Boot partition not found"
+        return 1
+    fi
+    
+    local boot_mount="/mnt/cbos-update-boot"
+    mkdir -p "$boot_mount"
+    mount "$boot_device" "$boot_mount" 2>/dev/null || true
+    
+    if [ -d "$boot_mount/loader/entries" ]; then
+        local entry_file="$boot_mount/loader/entries/cbos-$profile-$rootfs_label.conf"
+        
+        cat > "$entry_file" <<EOF
+title   Chromebook Server OS ($profile Profile - $version) [$rootfs_label]
+linux   /vmlinuz-cbos-$profile
+initrd  /initramfs-cbos-$profile
+options root=UUID=$root_uuid rootfstype=f2fs ro quiet $(profile_kernel_args "$profile")
+EOF
+        
+        sed -i '"'"'s/^default.*/default cbos-$profile-$rootfs_label/'"'"' "$boot_mount/loader/loader.conf" 2>/dev/null || true
+        
+    elif [ -d "$boot_mount/grub" ]; then
+        cat >> "$boot_mount/grub/grub.cfg" <<EOF
+
+menuentry "Chromebook Server OS ($profile Profile - $version) [$rootfs_label]" {
+    echo "Loading CBOS $profile $version..."
+    linux /vmlinuz-cbos-$profile root=UUID=$root_uuid rootfstype=f2fs ro quiet $(profile_kernel_args "$profile")
+    initrd /initramfs-cbos-$profile
+}
+EOF
+    fi
+    
+    umount "$boot_mount" 2>/dev/null || true
+    
+    success "Bootloader updated for $rootfs_label"
+}
+
+profile_kernel_args() {
+    case "$1" in
+        ultra-lite)
+            echo "mitigations=off noibrs noibpb nopti nospectre_v2 nospectre_v1 l1tf=off nospec_store_bypass_disable no_stf_barrier module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel,snd_soc_skl,snd_soc_sst_ipc"
+            ;;
+        server)
+            echo "cgroup_enable=memory swapaccount=1 mitigations=auto module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel"
+            ;;
+    esac
+}
+
+# Record update state for rollback tracking
+record_update_state() {
+    local version="$1"
+    local profile="$2"
+    local previous_rootfs=$(get_active_rootfs)
+    local new_rootfs=$(get_inactive_rootfs)
+    
+    cat > "$UPDATE_STATE_FILE" <<EOF
+version=$version
+profile=$profile
+previous_rootfs=$previous_rootfs
+new_rootfs=$new_rootfs
+timestamp=$(date -Iseconds)
+boot_count=0
+status=pending
+EOF
+}
+
+# Increment boot count
+increment_boot_count() {
+    if [ -f "$UPDATE_STATE_FILE" ]; then
+        local count=$(grep "^boot_count=" "$UPDATE_STATE_FILE" | cut -d= -f2)
+        count=$((count + 1))
+        sed -i '"'"'s/^boot_count=.*/boot_count=$count/'"'"' "$UPDATE_STATE_FILE"
+        
+        if [ "$count" -ge 3 ]; then
+            warn "Boot count reached 3, marking for auto-rollback"
+            sed -i '"'"'s/^status=.*/status=failed/'"'"' "$UPDATE_STATE_FILE"
+        fi
+    fi
+}
+
+# Mark update as successful
+mark_update_success() {
+    if [ -f "$UPDATE_STATE_FILE" ]; then
+        sed -i '"'"'s/^status=.*/status=success/'"'"' "$UPDATE_STATE_FILE"
+        log "Update marked as successful"
+    fi
+}
+
+# Rollback to previous version
+rollback_update() {
+    log "Rolling back to previous version..."
+    
+    if [ ! -f "$UPDATE_STATE_FILE" ]; then
+        error "No update state found, cannot rollback"
+        return 1
+    fi
+    
+    local previous_rootfs=$(grep "^previous_rootfs=" "$UPDATE_STATE_FILE" | cut -d= -f2)
+    
+    if [ -z "$previous_rootfs" ]; then
+        error "Previous rootfs not recorded"
+        return 1
+    fi
+    
+    log "Setting default boot to $previous_rootfs..."
+    
+    local boot_device=$(blkid -L "$BOOT_LABEL" 2>/dev/null)
+    if [ -z "$boot_device" ]; then
+        error "Boot partition not found"
+        return 1
+    fi
+    
+    local boot_mount="/mnt/cbos-rollback-boot"
+    mkdir -p "$boot_mount"
+    mount "$boot_device" "$boot_mount" 2>/dev/null || true
+    
+    if [ -d "$boot_mount/loader/entries" ]; then
+        sed -i '"'"'s/^default.*/default cbos-*-$previous_rootfs/'"'"' "$boot_mount/loader/loader.conf" 2>/dev/null || true
+    elif [ -d "$boot_mount/grub" ]; then
+        sed -i '"'"'s/^set default=.*/set default="Chromebook Server OS.*$previous_rootfs"/'"'"' "$boot_mount/grub/grub.cfg" 2>/dev/null || true
+    fi
+    
+    umount "$boot_mount" 2>/dev/null || true
+    
+    local latest_backup=$(ls -td /var/lib/cbos/backups/pre-update-* 2>/dev/null | head -1)
+    if [ -n "$latest_backup" ] && [ -f "$latest_backup/cbos-config.tar.gz" ]; then
+        log "Restoring config from $latest_backup..."
+        tar -xzf "$latest_backup/cbos-config.tar.gz" -C /etc || warn "Config restore failed"
+    fi
+    
+    echo "status=rolled-back" > "$UPDATE_STATE_FILE"
+    
+    success "Rollback configured. Reboot to activate."
+    return 0
+}
+
+# Module updates: podman images and config migrations
+module_update() {
+    log "Updating modules..."
+    
+    if command -v podman >/dev/null 2>&1; then
+        log "Pulling latest podman images..."
+        podman image prune -f 2>/dev/null || true
+        
+        local modules=$(grep -A 20 '"'"'^modules:'"'"' /etc/cbos/config.yaml 2>/dev/null | grep "enabled:" | sed '"'"'s/.*\[\(.*\)\].*/\1/'"'"' | tr -d '"'"'"'"' | tr '"'"','"'"' '"'"' '"'"')
+        
+        for module in $modules; do
+            case "$module" in
+                containers)
+                    podman pull docker.io/library/alpine:latest 2>/dev/null || true
+                    podman pull docker.io/library/nginx:alpine 2>/dev/null || true
+                    ;;
+                vpn)
+                    podman pull docker.io/linuxserver/wireguard:latest 2>/dev/null || true
+                    podman pull docker.io/tailscale/tailscale:latest 2>/dev/null || true
+                    ;;
+                web)
+                    podman pull docker.io/caddy:alpine 2>/dev/null || true
+                    podman pull docker.io/nginx:alpine 2>/dev/null || true
+                    ;;
+                storage)
+                    podman pull docker.io/dperson/samba:latest 2>/dev/null || true
+                    podman pull docker.io/linuxserver/nfs:latest 2>/dev/null || true
+                    ;;
+                proxy)
+                    podman pull docker.io/dante/socks5:latest 2>/dev/null || true
+                    ;;
+                monitoring)
+                    podman pull docker.io/prom/prometheus:latest 2>/dev/null || true
+                    podman pull docker.io/grafana/grafana:latest 2>/dev/null || true
+                    podman pull docker.io/louislam/uptime-kuma:latest 2>/dev/null || true
+                    ;;
+                ai)
+                    podman pull docker.io/ollama/ollama:latest 2>/dev/null || true
+                    ;;
+            esac
+        done
+        
+        success "Podman images updated"
+    else
+        warn "Podman not available, skipping image updates"
+    fi
+    
+    log "Running config migrations..."
+    for migrate_script in /usr/lib/cbos/modules/*/migrate.sh; do
+        [ -f "$migrate_script" ] || continue
+        log "Running migration: $migrate_script"
+        bash "$migrate_script" || warn "Migration failed: $migrate_script"
+    done
+    
+    success "Module updates complete"
+}
+
+# Command: check
+cmd_check() {
+    local profile="${PROFILE:-$(get_current_profile)}"
+    
+    log "Checking for updates (profile: $profile)..."
+    
+    local result
+    if result=$(check_github_releases "$profile"); then
+        local version=$(echo "$result" | head -1)
+        local current=$(get_current_version)
+        
+        if [ "$current" = "$version" ]; then
+            success "No updates available (current: $current)"
+        else
+            log "Update available: $current -> $version"
+            echo "$result" | tail -n +2 | while read -r name url; do
+                [ -z "$name" ] && continue
+                echo "  - $name"
+            done
+        fi
+    else
+        error "Failed to check for updates"
+        return 1
+    fi
+}
+
+# Command: apply
+cmd_apply() {
+    local profile="${PROFILE:-$(get_current_profile)}"
+    local target_version="${VERSION_ARG:-}"
+    local dry_run="${DRY_RUN:-false}"
+    
+    log "Applying update (profile: $profile)..."
+    
+    local result
+    if ! result=$(check_github_releases "$profile"); then
+        error "Failed to check for updates"
+        return 1
+    fi
+    
+    local latest_version=$(echo "$result" | head -1)
+    
+    if [ -n "$target_version" ] && [ "$target_version" != "$latest_version" ]; then
+        warn "Requested version $target_version differs from latest $latest_version"
+        latest_version="$target_version"
+    fi
+    
+    local current_version=$(get_current_version)
+    if [ "$current_version" = "$latest_version" ] && [ "$FORCE" != "true" ]; then
+        success "Already at version $latest_version"
+        return 0
+    fi
+    
+    local backup_dir
+    backup_dir=$(backup_config)
+    
+    local temp_dir="/tmp/cbos-update-$$"
+    if [ "$dry_run" = "true" ]; then
+        log "DRY RUN: Would download assets to $temp_dir"
+        log "DRY RUN: Would apply update to $(get_inactive_rootfs)"
+        log "DRY RUN: Would update bootloader"
+        return 0
+    fi
+    
+    download_assets "$latest_version" "$profile" "$temp_dir" || {
+        error "Download failed"
+        rm -rf "$temp_dir"
+        return 1
+    }
+    
+    verify_assets "$temp_dir" || {
+        error "Asset verification failed"
+        rm -rf "$temp_dir"
+        return 1
+    }
+    
+    apply_rootfs_update "$temp_dir" "$profile" "$latest_version" || {
+        error "Rootfs update failed"
+        rm -rf "$temp_dir"
+        return 1
+    }
+    
+    record_update_state "$latest_version" "$profile"
+    
+    rm -rf "$temp_dir"
+    
+    success "Update applied successfully!"
+    log "Version: $current_version -> $latest_version"
+    log "Active on next boot: $(get_inactive_rootfs)"
+    log "Reboot to activate the update."
+    log "Run '"'"'cbos-update rollback'"'"' within 3 boots if issues occur."
+}
+
+# Command: rollback
+cmd_rollback() {
+    rollback_update
+}
+
+# Command: status
+cmd_status() {
+    local current_version=$(get_current_version)
+    local current_profile=$(get_current_profile)
+    local active_rootfs=$(get_active_rootfs)
+    local inactive_rootfs=$(get_inactive_rootfs)
+    
+    echo "=== CBOS Update Status ==="
+    echo "Current version: $current_version"
+    echo "Profile: $current_profile"
+    echo "Active rootfs: $active_rootfs"
+    echo "Inactive rootfs: $inactive_rootfs"
+    echo
+    
+    if [ -f "$UPDATE_STATE_FILE" ]; then
+        echo "--- Update State ---"
+        cat "$UPDATE_STATE_FILE"
+        echo
+    fi
+    
+    echo "--- Checking for updates ---"
+    cmd_check 2>/dev/null || echo "Update check failed"
+}
+
+# Command: module-update
+cmd_module_update() {
+    module_update
+}
+
+# Command: config-backup
+cmd_config_backup() {
+    backup_config
+}
+
+# Main
+parse_args() {
+    COMMAND=""
+    PROFILE=""
+    VERSION_ARG=""
+    FORCE=false
+    DRY_RUN=false
+    YES=false
+    
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            check|apply|rollback|status|module-update|config-backup)
+                COMMAND="$1"
+                shift
+                ;;
+            --profile)
+                PROFILE="$2"
+                shift 2
+                ;;
+            --version)
+                VERSION_ARG="$2"
+                shift 2
+                ;;
+            --force)
+                FORCE=true
+                shift
+                ;;
+            --dry-run)
+                DRY_RUN=true
+                shift
+                ;;
+            --yes)
+                YES=true
+                shift
+                ;;
+            --help)
+                usage
+                exit 0
+                ;;
+            *)
+                error "Unknown option: $1"
+                usage
+                exit 1
+                ;;
+        esac
+    done
+    
+    [ -n "$COMMAND" ] || { usage; exit 1; }
+    
+    if [ -n "$PROFILE" ] && [[ ! "$PROFILE" =~ ^(ultra-lite|server)$ ]]; then
+        error "Invalid profile: $PROFILE"
+        exit 1
+    fi
+}
+
+main() {
+    parse_args "$@"
+    
+    [ "$EUID" -eq 0 ] || { error "Must run as root"; exit 1; }
+    
+    case "$COMMAND" in
+        check) cmd_check ;;
+        apply) cmd_apply ;;
+        rollback) cmd_rollback ;;
+        status) cmd_status ;;
+        module-update) cmd_module_update ;;
+        config-backup) cmd_config_backup ;;
+    esac
+}
+
+main "$@"

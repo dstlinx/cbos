@@ -1,0 +1,202 @@
+<!-- Storage Partial -->
+<div class="storage-page">
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">Disks</h3>
+        </div>
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Device</th>
+                        <th>Size</th>
+                        <th>Type</th>
+                        <th>Mountpoint</th>
+                        <th>Filesystem</th>
+                        <th>Model</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="disks-table">
+                    <tr><td colspan="7" class="text-center text-muted">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="grid grid-2" style="margin-top: 1.5rem;">
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">Mount Points</h3>
+            </div>
+            <div class="table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Source</th>
+                            <th>Target</th>
+                            <th>FStype</th>
+                            <th>Options</th>
+                        </tr>
+                    </thead>
+                    <tbody id="mounts-table">
+                        <tr><td colspan="4" class="text-center text-muted">Loading...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">Disk Usage</h3>
+            </div>
+            <div id="disk-usage">
+                <div class="empty-state">Loading...</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">External Storage</h3>
+            <button class="btn btn-primary btn-sm" onclick="showMountModal()">Mount Drive</button>
+        </div>
+        <div id="external-storage">
+            <div class="empty-state">No external drives mounted</div>
+        </div>
+    </div>
+</div>
+
+<!-- Mount Modal -->
+<div id="mount-modal" class="modal" style="display: none;">
+    <div class="modal-overlay" onclick="hideMountModal()"></div>
+    <div class="modal-dialog" style="max-width: 500px;">
+        <div class="modal-header">
+            <h3>Mount External Drive</h3>
+            <button class="btn btn-ghost" onclick="hideMountModal()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+        </div>
+        <div class="modal-content" style="padding: 1.5rem;">
+            <form id="mount-form">
+                <div class="form-group">
+                    <label>Device</label>
+                    <select name="device" id="mount-device" required>
+                        <option value="">Select device...</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Mount Point</label>
+                    <input type="text" name="mountpoint" required placeholder="/mnt/external/data">
+                </div>
+                <div class="form-group">
+                    <label>Filesystem</label>
+                    <select name="fstype">
+                        <option value="auto">Auto-detect</option>
+                        <option value="ext4">ext4</option>
+                        <option value="f2fs">f2fs</option>
+                        <option value="ntfs">NTFS</option>
+                        <option value="exfat">exFAT</option>
+                    </select>
+                </div>
+                <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem;">
+                    <button type="button" class="btn btn-secondary" onclick="hideMountModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Mount</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Load disks
+    fetch('/api/v1/storage/disks')
+        .then(r => r.json())
+        .then(data => {
+            const tbody = document.getElementById('disks-table');
+            const deviceSelect = document.getElementById('mount-device');
+
+            tbody.innerHTML = data.blockdevices?.map(disk => `
+                <tr>
+                    <td><code>/${disk.name}</code></td>
+                    <td>${formatBytes(disk.size)}</td>
+                    <td>${disk.type || 'disk'}</td>
+                    <td>${disk.mountpoint || '<span class="text-muted">Not mounted</span>'}</td>
+                    <td>${disk.fstype || 'unknown'}</td>
+                    <td>${disk.model || 'unknown'}</td>
+                    <td>
+                        ${disk.mountpoint ?
+                            `<button class="btn btn-ghost btn-sm" onclick="unmount('${disk.name}')">Unmount</button>` :
+                            `<button class="btn btn-primary btn-sm" onclick="mountDevice('${disk.name}')">Mount</button>`
+                        }
+                    </td>
+                </tr>
+                ${disk.children?.map(part => `
+                    <tr>
+                        <td><code>/${part.name}</code></td>
+                        <td>${formatBytes(part.size)}</td>
+                        <td>partition</td>
+                        <td>${part.mountpoint || '<span class="text-muted">Not mounted</span>'}</td>
+                        <td>${part.fstype || 'unknown'}</td>
+                        <td>—</td>
+                        <td>
+                            ${part.mountpoint ?
+                                `<button class="btn btn-ghost btn-sm" onclick="unmount('${part.name}')">Unmount</button>` :
+                                `<button class="btn btn-primary btn-sm" onclick="mountDevice('${part.name}')">Mount</button>`
+                            }
+                        </td>
+                    </tr>
+                `).join('') || ''}
+            `).join('');
+
+            // Populate device select
+            deviceSelect.innerHTML = '<option value="">Select device...</option>' +
+                data.blockdevices?.flatMap(disk => [
+                    disk,
+                    ...(disk.children || [])
+                ]).filter(d => !d.mountpoint && d.type !== 'rom').map(d =>
+                    `<option value="/dev/${d.name}">/dev/${d.name} (${formatBytes(d.size)})</option>`
+                ).join('') || '';
+        });
+
+    // Load mounts
+    fetch('/api/v1/storage/mounts')
+        .then(r => r.json())
+        .then(data => {
+            const tbody = document.getElementById('mounts-table');
+            tbody.innerHTML = data.filesystems?.map(fs => `
+                <tr>
+                    <td><code>${fs.source}</code></td>
+                    <td><code>${fs.target}</code></td>
+                    <td>${fs.fstype}</td>
+                    <td>${fs.options}</td>
+                </tr>
+            `).join('');
+        });
+
+    function formatBytes(bytes) {
+        if (!bytes) return '0 B';
+        const k = 1024;
+        const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    }
+
+    function mountDevice(device) {
+        document.getElementById('mount-device').value = '/dev/' + device;
+        document.getElementById('mount-modal').style.display = 'flex';
+    }
+
+    function unmount(device) {
+        if (confirm(`Unmount /dev/${device}?`)) {
+            // Would call API
+            alert('Unmount API not yet implemented');
+        }
+    }
+
+    function showMountModal() {
+        document.getElementById('mount-modal').style.display = 'flex';
+    }
+
+    function hideMountModal() {
+        document.getElementById('mount-modal').style.display = 'none';
+    }
+</script>

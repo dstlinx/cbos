@@ -1,0 +1,480 @@
+#!/bin/bash
+# CBOS Installer
+# Interactive installation for Chromebook Server OS
+
+set -euo pipefail
+
+VERSION="1.0.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+log() { echo -e "${BLUE}[INFO]${NC} $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
+error() { echo -e "${RED}[ERROR]${NC} $*"; }
+success() { echo -e "${GREEN}[OK]${NC} $*"; }
+
+# Configuration
+INSTALL_DEVICE=""
+PROFILE="server"
+HOSTNAME="cbos"
+USERNAME="cbos"
+SSH_KEY=""
+TIMEZONE="UTC"
+MODULES=()
+ROOTFS_TARBALL=""
+KERNEL_VERSION="6.6.52"
+BOOTLOADER=""
+EFI_PARTITION=""
+BOOT_PARTITION=""
+ROOT_PARTITION=""
+DATA_PARTITION=""
+
+usage() {
+    cat <<EOF
+CBOS Installer v$VERSION
+
+Usage: cbos-install [OPTIONS]
+
+Options:
+  -d, --device DEVICE       Target disk (e.g., /dev/mmcblk0)
+  -p, --profile PROFILE     Installation profile: ultra-lite|server (default: server)
+  -h, --hostname NAME       Hostname (default: cbos)
+  -u, --user NAME           Username (default: cbos)
+  -k, --ssh-key FILE        SSH public key file to import
+  -t, --timezone TZ         Timezone (default: UTC)
+  -m, --modules LIST        Comma-separated modules to pre-install
+  -r, --rootfs FILE         Rootfs tarball path (default: auto-detect)
+  -y, --yes                 Non-interactive mode (requires all options)
+  --help                    Show this help
+
+Examples:
+  cbos-install                          # Interactive mode
+  cbos-install -d /dev/mmcblk0 -p ultra-lite -y  # Automated ultra-lite install
+  cbos-install -d /dev/nvme0n1 -p server -k ~/.ssh/id_ed25519.pub -m vpn,containers
+
+EOF
+}
+
+parse_args() {
+    INTERACTIVE=true
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            -d|--device) INSTALL_DEVICE="$2"; shift 2 ;;
+            -p|--profile) PROFILE="$2"; shift 2 ;;
+            -h|--hostname) HOSTNAME="$2"; shift 2 ;;
+            -u|--user) USERNAME="$2"; shift 2 ;;
+            -k|--ssh-key) SSH_KEY="$2"; shift 2 ;;
+            -t|--timezone) TIMEZONE="$2"; shift 2 ;;
+            -m|--modules) IFS=',' read -ra MODULES <<< "$2"; shift 2 ;;
+            -r|--rootfs) ROOTFS_TARBALL="$2"; shift 2 ;;
+            -y|--yes) INTERACTIVE=false ;;
+            --help) usage; exit 0 ;;
+            *) error "Unknown option: $1"; usage; exit 1 ;;
+        esac
+    done
+
+    # Validate profile
+    [[ "$PROFILE" =~ ^(ultra-lite|server)$ ]] || { error "Invalid profile: $PROFILE"; exit 1; }
+}
+
+detect_hardware() {
+    log "Detecting hardware..."
+
+    # Run hardware detection
+    if [ -f "$PROJECT_ROOT/src/core/hardware-detect.sh" ]; then
+        HARDWARE_INFO=$("$PROJECT_ROOT/src/core/hardware-detect.sh" json)
+    else
+        warn "Hardware detection script not found"
+        HARDWARE_INFO="{}"
+    fi
+
+    # Extract key info
+    TOTAL_RAM_GB=$(echo "$HARDWARE_INFO" | jq -r '.memory.total_gb // 0')
+    FIRMWARE_TYPE=$(echo "$HARDWARE_INFO" | jq -r '.firmware.type // "unknown"')
+    HAS_UEFI=$(echo "$HARDWARE_INFO" | jq -r '.firmware.uefi // false')
+    STORAGE_DEVICES=$(echo "$HARDWARE_INFO" | jq -r '.storage.devices // []')
+
+    log "RAM: ${TOTAL_RAM_GB}GB"
+    log "Firmware: $FIRMWARE_TYPE (UEFI: $HAS_UEFI)"
+
+    # Profile recommendation based on RAM
+    if (( $(echo "$TOTAL_RAM_GB < 4" | bc -l) )) && [ "$PROFILE" = "server" ]; then
+        warn "System has < 4GB RAM. Ultra-lite profile recommended."
+        if [ "$INTERACTIVE" = true ]; then
+            read -p "Continue with server profile anyway? [y/N] " -n 1 -r
+            echo
+            [[ $REPLY =~ ^[Yy]$ ]] || PROFILE="ultra-lite"
+        fi
+    fi
+}
+
+select_device() {
+    if [ -n "$INSTALL_DEVICE" ]; then
+        [ -b "$INSTALL_DEVICE" ] || { error "Device not found: $INSTALL_DEVICE"; exit 1; }
+        return
+    fi
+
+    if [ "$INTERACTIVE" = false ]; then
+        error "Device required in non-interactive mode"
+        exit 1
+    fi
+
+    log "Available storage devices:"
+    lsblk -d -o NAME,SIZE,TYPE,MODEL | grep -v loop
+
+    echo
+    read -p "Enter target device (e.g., /dev/mmcblk0): " INSTALL_DEVICE
+    [ -b "$INSTALL_DEVICE" ] || { error "Invalid device: $INSTALL_DEVICE"; exit 1; }
+
+    # Confirm
+    warn "ALL DATA ON $INSTALL_DEVICE WILL BE DESTROYED!"
+    read -p "Are you absolutely sure? Type 'YES' to continue: " confirm
+    [ "$confirm" = "YES" ] || { error "Installation cancelled"; exit 1; }
+}
+
+create_partitions() {
+    log "Creating partition layout on $INSTALL_DEVICE..."
+
+    # Wipe existing partition table
+    wipefs -a "$INSTALL_DEVICE" 2>/dev/null || true
+    sgdisk -Z "$INSTALL_DEVICE" 2>/dev/null || true
+
+    # Determine partition scheme based on firmware
+    if [ "$HAS_UEFI" = "true" ]; then
+        log "Creating GPT partitions for UEFI..."
+        create_gpt_partitions
+    else
+        log "Creating MBR partitions for legacy BIOS..."
+        create_mbr_partitions
+    fi
+
+    # Wait for kernel to recognize partitions
+    partprobe "$INSTALL_DEVICE" 2>/dev/null || true
+    sleep 2
+
+    # Set partition variables
+    if [ "$HAS_UEFI" = "true" ]; then
+        EFI_PARTITION="${INSTALL_DEVICE}p1"
+        BOOT_PARTITION="${INSTALL_DEVICE}p2"
+        ROOT_PARTITION="${INSTALL_DEVICE}p3"
+        DATA_PARTITION="${INSTALL_DEVICE}p4"
+    else
+        BOOT_PARTITION="${INSTALL_DEVICE}1"
+        ROOT_PARTITION="${INSTALL_DEVICE}2"
+        DATA_PARTITION="${INSTALL_DEVICE}3"
+    fi
+}
+
+create_gpt_partitions() {
+    # Partition layout for UEFI:
+    # 1. EFI System Partition - 512MB
+    # 2. Boot Partition - 512MB
+    # 3. Rootfs A (active) - 4GB
+    # 4. Data Partition - remaining
+
+    sgdisk -n 1:0:+512M -t 1:ef00 -c 1:"EFI System" "$INSTALL_DEVICE"
+    sgdisk -n 2:0:+512M -t 2:8300 -c 2:"Boot" "$INSTALL_DEVICE"
+    sgdisk -n 3:0:+4G -t 3:8300 -c 3:"Rootfs-A" "$INSTALL_DEVICE"
+    sgdisk -n 4:0:0 -t 4:8300 -c 4:"Data" "$INSTALL_DEVICE"
+}
+
+create_mbr_partitions() {
+    # Partition layout for Legacy BIOS:
+    # 1. Boot Partition - 512MB (active)
+    # 2. Rootfs A - 4GB
+    # 3. Data Partition - remaining
+
+    echo -e "o\nn\np\n1\n\n+512M\na\n1\nn\np\n2\n\n+4G\nn\np\n3\n\n\nw" | fdisk "$INSTALL_DEVICE"
+}
+
+format_partitions() {
+    log "Formatting partitions..."
+
+    # EFI partition (UEFI only)
+    if [ "$HAS_UEFI" = "true" ]; then
+        mkfs.fat -F32 -n "EFI" "$EFI_PARTITION"
+    fi
+
+    # Boot partition
+    mkfs.ext4 -L "BOOT" "$BOOT_PARTITION"
+
+    # Root partition (f2fs for flash storage)
+    mkfs.f2fs -l "ROOT-A" "$ROOT_PARTITION"
+
+    # Data partition (f2fs)
+    mkfs.f2fs -l "DATA" "$DATA_PARTITION"
+
+    # Enable TRIM/discard on f2fs partitions
+    mount "$ROOT_PARTITION" /mnt
+    mount "$DATA_PARTITION" /mnt/var/lib/cbos 2>/dev/null || mkdir -p /mnt/var/lib/cbos && mount "$DATA_PARTITION" /mnt/var/lib/cbos
+    mount "$BOOT_PARTITION" /mnt/boot
+    if [ "$HAS_UEFI" = "true" ]; then
+        mount "$EFI_PARTITION" /mnt/boot/efi
+    fi
+}
+
+install_rootfs() {
+    log "Installing rootfs..."
+
+    # Find rootfs tarball
+    if [ -z "$ROOTFS_TARBALL" ]; then
+        ROOTFS_TARBALL="/tmp/cbos-rootfs-$PROFILE.tar.zst"
+    fi
+
+    [ -f "$ROOTFS_TARBALL" ] || { error "Rootfs tarball not found: $ROOTFS_TARBALL"; exit 1; }
+
+    # Extract to root partition
+    tar -I zstd -xf "$ROOTFS_TARBALL" -C /mnt
+
+    # Copy kernel and initramfs to boot partition
+    cp "/tmp/cbos-kernel-$PROFILE/artifacts/boot/vmlinuz-cbos-$PROFILE" /mnt/boot/
+    cp "/tmp/cbos-initramfs-$PROFILE/initramfs-cbos-$PROFILE" /mnt/boot/
+    cp "/tmp/cbos-initramfs-$PROFILE/initramfs-cbos-$PROFILE-fallback" /mnt/boot/
+
+    # Copy DTBs for ARM64
+    if [ -d "/tmp/cbos-kernel-$PROFILE/artifacts/boot/dtb" ]; then
+        cp -r "/tmp/cbos-kernel-$PROFILE/artifacts/boot/dtb" /mnt/boot/
+    fi
+}
+
+configure_system() {
+    log "Configuring system..."
+
+    # Generate fstab
+    cat > /mnt/etc/fstab <<EOF
+# CBOS fstab - generated by installer
+$(blkid -o export "$ROOT_PARTITION" | grep UUID | head -1 | sed 's/UUID=//')  /  f2fs  defaults,noatime,discard  0  1
+$(blkid -o export "$BOOT_PARTITION" | grep UUID | head -1 | sed 's/UUID=//')  /boot  ext4  defaults,noatime  0  2
+$(blkid -o export "$DATA_PARTITION" | grep UUID | head -1 | sed 's/UUID=//')  /var/lib/cbos  f2fs  defaults,noatime,discard  0  2
+EOF
+
+    if [ "$HAS_UEFI" = "true" ]; then
+        echo "$(blkid -o export "$EFI_PARTITION" | grep UUID | head -1 | sed 's/UUID=//')  /boot/efi  vfat  defaults,noatime  0  2" >> /mnt/etc/fstab
+    fi
+
+    # Hostname
+    echo "$HOSTNAME" > /mnt/etc/hostname
+
+    # Hosts
+    cat > /mnt/etc/hosts <<EOF
+127.0.0.1   localhost $HOSTNAME
+::1         localhost $HOSTNAME
+EOF
+
+    # Timezone
+    ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
+    echo "$TIMEZONE" > /mnt/etc/timezone
+
+    # Network configuration (DHCP by default)
+    mkdir -p /mnt/etc/network
+    cat > /mnt/etc/network/interfaces <<EOF
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
+
+    # SSH key
+    if [ -n "$SSH_KEY" ] && [ -f "$SSH_KEY" ]; then
+        mkdir -p /mnt/home/$USERNAME/.ssh
+        cp "$SSH_KEY" /mnt/home/$USERNAME/.ssh/authorized_keys
+        chmod 600 /mnt/home/$USERNAME/.ssh/authorized_keys
+        chown -R 1000:1000 /mnt/home/$USERNAME/.ssh
+    fi
+
+    # User password (prompt if interactive)
+    if [ "$INTERACTIVE" = true ]; then
+        echo "Set password for user '$USERNAME':"
+        PASSWORD=$(openssl passwd -6 -stdin <<< "$(read -s -p "Password: " p; echo; read -s -p "Confirm: " p2; echo; [ "$p" = "$p2" ] && echo "$p" || { echo "Mismatch"; exit 1; })")
+        chroot /mnt usermod -p "$PASSWORD" "$USERNAME"
+    else
+        # Lock password, require SSH key
+        chroot /mnt passwd -l "$USERNAME"
+    fi
+
+    # Update CBOS config
+    cat > /mnt/etc/cbos/config.yaml <<EOF
+version: 1
+profile: $PROFILE
+hostname: $HOSTNAME
+timezone: $TIMEZONE
+locale: en_US.UTF-8
+
+network:
+  dhcp: true
+  static_ip: ""
+  gateway: ""
+  dns: []
+
+ssh:
+  port: 22
+  permit_root_login: false
+  password_auth: false
+
+storage:
+  data_dir: /var/lib/cbos
+  log_dir: /var/log/cbos
+  external_mounts: []
+
+modules:
+  enabled: [$(IFS=,; echo "${MODULES[*]}" | sed 's/[^,]*/"&"/g')]
+  auto_update: false
+
+dashboard:
+  enabled: true
+  port: 8443
+  tls: self-signed
+
+ai:
+  enabled: false
+  model_dir: /var/lib/cbos/ai-models
+  max_ram_gb: 0
+EOF
+}
+
+install_bootloader() {
+    log "Installing bootloader..."
+
+    if [ "$HAS_UEFI" = "true" ]; then
+        install_systemd_boot
+    else
+        install_grub
+    fi
+}
+
+install_systemd_boot() {
+    log "Installing systemd-boot (UEFI)..."
+
+    # Install systemd-boot to ESP
+    bootctl --path=/mnt/boot/efi install
+
+    # Create loader entries
+    mkdir -p /mnt/boot/efi/loader/entries
+
+    cat > /mnt/boot/efi/loader/entries/cbos-$PROFILE.conf <<EOF
+title   Chromebook Server OS ($PROFILE Profile)
+linux   /vmlinuz-cbos-$PROFILE
+initrd  /initramfs-cbos-$PROFILE
+options root=$(blkid -o value -s UUID "$ROOT_PARTITION") rootfstype=f2fs ro quiet $(profile_kernel_args)
+EOF
+
+    cat > /mnt/boot/efi/loader/entries/cbos-$PROFILE-fallback.conf <<EOF
+title   Chromebook Server OS ($PROFILE Profile - Fallback)
+linux   /vmlinuz-cbos-$PROFILE
+initrd  /initramfs-cbos-$PROFILE-fallback
+options root=$(blkid -o value -s UUID "$ROOT_PARTITION") rootfstype=f2fs ro quiet single
+EOF
+
+    cat > /mnt/boot/efi/loader/loader.conf <<EOF
+default  cbos-$PROFILE
+timeout  3
+console-mode keep
+editor   no
+auto-entries no
+auto-firmware no
+EOF
+}
+
+install_grub() {
+    log "Installing GRUB (BIOS)..."
+
+    # Install GRUB to disk MBR
+    grub-install --target=i386-pc \
+        --boot-directory=/mnt/boot \
+        --modules="part_gpt part_msdos f2fs ext2 linux gzio echo" \
+        "$INSTALL_DEVICE"
+
+    # Generate grub.cfg
+    cat > /mnt/boot/grub/grub.cfg <<EOF
+set timeout=3
+set default=0
+terminal_output console
+terminal_input console
+
+insmod part_gpt
+insmod part_msdos
+insmod f2fs
+insmod ext2
+insmod gzio
+insmod linux
+insmod echo
+
+menuentry "Chromebook Server OS ($PROFILE Profile)" {
+    echo "Loading CBOS $PROFILE..."
+    linux /vmlinuz-cbos-$PROFILE root=$(blkid -o value -s UUID "$ROOT_PARTITION") rootfstype=f2fs ro quiet $(profile_kernel_args)
+    initrd /initramfs-cbos-$PROFILE
+}
+
+menuentry "Chromebook Server OS ($PROFILE Profile - Recovery)" {
+    echo "Loading CBOS $PROFILE (Recovery)..."
+    linux /vmlinuz-cbos-$PROFILE root=$(blkid -o value -s UUID "$ROOT_PARTITION") rootfstype=f2fs ro quiet single
+    initrd /initramfs-cbos-$PROFILE-fallback
+}
+EOF
+}
+
+profile_kernel_args() {
+    case "$PROFILE" in
+        ultra-lite)
+            echo "mitigations=off noibrs noibpb nopti nospectre_v2 nospectre_v1 l1tf=off nospec_store_bypass_disable no_stf_barrier module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel,snd_soc_skl,snd_soc_sst_ipc"
+            ;;
+        server)
+            echo "cgroup_enable=memory swapaccount=1 mitigations=auto module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel"
+            ;;
+    esac
+}
+
+finalize() {
+    log "Finalizing installation..."
+
+    # Sync filesystems
+    sync
+
+    # Unmount
+    umount -R /mnt 2>/dev/null || true
+
+    success "Installation complete!"
+    echo
+    echo "Next steps:"
+    echo "  1. Reboot the system"
+    echo "  2. Remove installation media"
+    echo "  3. Connect via SSH: ssh $USERNAME@<ip-address>"
+    echo "  4. Access dashboard: https://<ip-address>:8443"
+    echo
+    echo "Default credentials:"
+    echo "  Username: $USERNAME"
+    if [ "$INTERACTIVE" = true ]; then
+        echo "  Password: (set during installation)"
+    else
+        echo "  Password: (locked - use SSH key)"
+    fi
+}
+
+main() {
+    parse_args "$@"
+
+    echo "╔══════════════════════════════════════╗"
+    echo "║   CBOS Installer v$VERSION              ║"
+    echo "║   Chromebook Server OS               ║"
+    echo "╚══════════════════════════════════════╝"
+    echo
+
+    detect_hardware
+    select_device
+    create_partitions
+    format_partitions
+    install_rootfs
+    configure_system
+    install_bootloader
+    finalize
+}
+
+main "$@"

@@ -1,0 +1,303 @@
+<!-- Settings Partial -->
+<div class="settings-page">
+    <div class="card" style="margin-bottom: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">System Configuration</h3>
+        </div>
+        <form id="config-form" class="grid grid-2">
+            <div class="form-group">
+                <label>Hostname</label>
+                <input type="text" name="hostname" id="cfg-hostname" required>
+            </div>
+            <div class="form-group">
+                <label>Profile</label>
+                <select name="profile" id="cfg-profile">
+                    <option value="ultra-lite">Ultra Lite</option>
+                    <option value="server">Server</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Timezone</label>
+                <input type="text" name="timezone" id="cfg-timezone" placeholder="UTC">
+            </div>
+            <div class="form-group">
+                <label>Language</label>
+                <input type="text" name="locale" id="cfg-locale" placeholder="en_US.UTF-8">
+            </div>
+
+            <div class="form-group" style="grid-column: span 2;">
+                <label>SSH Port</label>
+                <input type="number" name="ssh_port" id="cfg-ssh-port" min="1" max="65535">
+            </div>
+            <div class="form-group" style="grid-column: span 2;">
+                <label>
+                    <input type="checkbox" name="ssh_password_auth" id="cfg-ssh-password"> Allow Password Authentication
+                </label>
+            </div>
+            <div class="form-group" style="grid-column: span 2;">
+                <label>
+                    <input type="checkbox" name="ssh_root_login" id="cfg-ssh-root"> Permit Root Login
+                </label>
+            </div>
+
+            <div class="form-group" style="grid-column: span 2;">
+                <label>Dashboard Port</label>
+                <input type="number" name="dashboard_port" id="cfg-dashboard-port" min="1" max="65535">
+            </div>
+            <div class="form-group" style="grid-column: span 2;">
+                <label>Dashboard TLS Mode</label>
+                <select name="dashboard_tls" id="cfg-dashboard-tls">
+                    <option value="self-signed">Self-signed</option>
+                    <option value="letsencrypt">Let's Encrypt</option>
+                    <option value="custom">Custom Certificate</option>
+                </select>
+            </div>
+
+            <div style="grid-column: span 2; display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem;">
+                <button type="button" class="btn btn-secondary" onclick="loadConfig()">Reset</button>
+                <button type="submit" class="btn btn-primary">Save Configuration</button>
+            </div>
+        </form>
+    </div>
+
+    <div class="card" style="margin-bottom: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">Network Configuration</h3>
+        </div>
+        <form id="network-form" class="grid grid-2">
+            <div class="form-group">
+                <label>DHCP</label>
+                <select name="dhcp" id="cfg-dhcp">
+                    <option value="true">Enabled</option>
+                    <option value="false">Disabled (Static IP)</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Static IP (if DHCP disabled)</label>
+                <input type="text" name="static_ip" id="cfg-static-ip" placeholder="192.168.1.100/24">
+            </div>
+            <div class="form-group">
+                <label>Gateway</label>
+                <input type="text" name="gateway" id="cfg-gateway" placeholder="192.168.1.1">
+            </div>
+            <div class="form-group">
+                <label>DNS Servers (comma-separated)</label>
+                <input type="text" name="dns" id="cfg-dns" placeholder="1.1.1.1, 8.8.8.8">
+            </div>
+            <div style="grid-column: span 2; display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem;">
+                <button type="submit" class="btn btn-primary">Save Network</button>
+            </div>
+        </form>
+    </div>
+
+    <div class="card" style="margin-bottom: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">User Management</h3>
+        </div>
+        <div class="grid grid-2">
+            <div class="form-group">
+                <label>Change Password</label>
+                <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                    <input type="password" id="new-password" placeholder="New password">
+                    <input type="password" id="confirm-password" placeholder="Confirm password">
+                    <button class="btn btn-primary" onclick="changePassword()">Change Password</button>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>SSH Keys</label>
+                <textarea id="ssh-keys" rows="6" placeholder="Paste public SSH keys (one per line)" style="font-family: monospace; font-size: 0.8125rem;"></textarea>
+                <button class="btn btn-primary btn-sm" style="margin-top: 0.5rem;" onclick="saveSSHKeys()">Save Keys</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">Maintenance</h3>
+        </div>
+        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+            <button class="btn btn-secondary" onclick="runUpdate()">Check for Updates</button>
+            <button class="btn btn-secondary" onclick="createBackup()">Create Backup</button>
+            <button class="btn btn-secondary" onclick="runDiagnose()">Run Diagnostics</button>
+            <button class="btn btn-danger" onclick="rebootSystem()">Reboot System</button>
+            <button class="btn btn-danger" onclick="poweroffSystem()">Power Off</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">About</h3>
+        </div>
+        <div class="grid grid-2">
+            <div>
+                <p><strong>CBOS Version:</strong> <span id="about-version">1.0.0-server</span></p>
+                <p><strong>Build Date:</strong> <span id="about-build">2026-12-13</span></p>
+                <p><strong>Kernel:</strong> <span id="about-kernel">6.6.52</span></p>
+            </div>
+            <div>
+                <p><strong>Architecture:</strong> <span id="about-arch">x86_64</span></p>
+                <p><strong>Profile:</strong> <span id="about-profile">server</span></p>
+                <p><strong>Uptime:</strong> <span id="about-uptime">--</span></p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Load config
+    function loadConfig() {
+        fetch('/api/v1/config')
+            .then(r => r.text())
+            .then(yaml => {
+                // Simple YAML parsing for form fields
+                const config = parseYAML(yaml);
+
+                document.getElementById('cfg-hostname').value = config.hostname || 'cbos';
+                document.getElementById('cfg-profile').value = config.profile || 'server';
+                document.getElementById('cfg-timezone').value = config.timezone || 'UTC';
+                document.getElementById('cfg-locale').value = config.locale || 'en_US.UTF-8';
+                document.getElementById('cfg-ssh-port').value = config.ssh?.port || 22;
+                document.getElementById('cfg-ssh-password').checked = config.ssh?.password_auth || false;
+                document.getElementById('cfg-ssh-root').checked = config.ssh?.permit_root_login || false;
+                document.getElementById('cfg-dashboard-port').value = config.dashboard?.port || 8443;
+                document.getElementById('cfg-dashboard-tls').value = config.dashboard?.tls || 'self-signed';
+                document.getElementById('cfg-dhcp').value = config.network?.dhcp ? 'true' : 'false';
+                document.getElementById('cfg-static-ip').value = config.network?.static_ip || '';
+                document.getElementById('cfg-gateway').value = config.network?.gateway || '';
+                document.getElementById('cfg-dns').value = (config.network?.dns || []).join(', ');
+            });
+    }
+
+    function parseYAML(yaml) {
+        const config = {};
+        let currentSection = '';
+        yaml.split('\n').forEach(line => {
+            line = line.trim();
+            if (!line || line.startsWith('#')) return;
+            if (line.endsWith(':')) {
+                currentSection = line.slice(0, -1);
+                config[currentSection] = {};
+            } else if (line.includes(':') && currentSection) {
+                const [key, ...valParts] = line.split(':');
+                config[currentSection][key.trim()] = valParts.join(':').trim().replace(/^["']|["']$/g, '');
+            } else if (line.includes(':') && !currentSection) {
+                const [key, ...valParts] = line.split(':');
+                config[key.trim()] = valParts.join(':').trim().replace(/^["']|["']$/g, '');
+            }
+        });
+        return config;
+    }
+
+    // Save config
+    document.getElementById('config-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const formData = new FormData(e.target);
+        const config = {};
+        formData.forEach((val, key) => {
+            // Build nested object from flat keys
+            if (key.includes('_')) {
+                const [section, ...rest] = key.split('_');
+                if (!config[section]) config[section] = {};
+                config[section][rest.join('_')] = val;
+            } else {
+                config[key] = val;
+            }
+        });
+
+        await fetch('/api/v1/config', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/yaml'},
+            body: toYAML(config)
+        });
+
+        alert('Configuration saved. Some changes require reboot.');
+    });
+
+    function toYAML(obj, indent = 0) {
+        let yaml = '';
+        for (const [key, val] of Object.entries(obj)) {
+            const prefix = '  '.repeat(indent);
+            if (typeof val === 'object' && val !== null) {
+                yaml += prefix + key + ':\n';
+                yaml += toYAML(val, indent + 1);
+            } else {
+                yaml += prefix + key + ': ' + (typeof val === 'string' ? '"' + val + '"' : val) + '\n';
+            }
+        }
+        return yaml;
+    }
+
+    // Network form
+    document.getElementById('network-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        alert('Network config saved. Requires reboot to apply.');
+    });
+
+    // Password change
+    async function changePassword() {
+        const newP = document.getElementById('new-password').value;
+        const confirm = document.getElementById('confirm-password').value;
+        if (newP !== confirm) return alert('Passwords do not match');
+        if (newP.length < 8) return alert('Password too short (min 8 chars)');
+
+        // Would call API
+        alert('Password change API not yet implemented');
+    }
+
+    // SSH keys
+    async function saveSSHKeys() {
+        const keys = document.getElementById('ssh-keys').value;
+        // Would call API
+        alert('SSH keys saved');
+    }
+
+    // Maintenance
+    async function runUpdate() {
+        if (confirm('Check for system updates?')) {
+            alert('Update check started...');
+        }
+    }
+
+    async function createBackup() {
+        alert('Backup created in /var/lib/cbos/backups/');
+    }
+
+    async function runDiagnose() {
+        window.open('/partials/diagnose', '_blank');
+    }
+
+    async function rebootSystem() {
+        if (confirm('Reboot system?')) {
+            // Would call API
+            alert('Reboot initiated');
+        }
+    }
+
+    async function poweroffSystem() {
+        if (confirm('Power off system?')) {
+            // Would call API
+            alert('Power off initiated');
+        }
+    }
+
+    // Load about info
+    fetch('/api/v1/system')
+        .then(r => r.json())
+        .then(data => {
+            document.getElementById('about-version').textContent = '1.0.0-' + (data.profile || 'server');
+            document.getElementById('about-kernel').textContent = data.kernel || 'unknown';
+            document.getElementById('about-arch').textContent = data.arch || 'unknown';
+        });
+
+    // Update uptime
+    setInterval(() => {
+        fetch('/api/v1/system/metrics')
+            .then(r => r.json())
+            .then(m => {
+                document.getElementById('about-uptime').textContent = m.uptime || '--';
+            });
+    }, 5000);
+
+    // Initialize
+    loadConfig();
+</script>

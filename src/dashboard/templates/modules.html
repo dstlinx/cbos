@@ -1,0 +1,122 @@
+<!-- Modules Partial -->
+<div class="modules-page">
+    <div class="card-header" style="margin-bottom: 1rem;">
+        <h3 class="card-title">Module Management</h3>
+        <p style="color: var(--text-secondary); font-size: 0.875rem;">Install, configure, and manage CBOS modules</p>
+    </div>
+
+    <div id="modules-grid" class="module-grid">
+        <div class="empty-state">Loading modules...</div>
+    </div>
+</div>
+
+<!-- Module Config Modal -->
+<div id="module-config-modal" class="modal" style="display: none;">
+    <div class="modal-overlay" onclick="hideConfigModal()"></div>
+    <div class="modal-dialog" style="max-width: 700px;">
+        <div class="modal-header">
+            <h3>Configure: <span id="config-module-name"></span></h3>
+            <button class="btn btn-ghost" onclick="hideConfigModal()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+        </div>
+        <div class="modal-content" id="config-modal-content" style="padding: 1.5rem; max-height: 70vh; overflow-y: auto;">
+            <!-- Config loaded here -->
+        </div>
+    </div>
+</div>
+
+<script>
+    // Load modules
+    fetch('/api/v1/modules')
+        .then(r => r.json())
+        .then(data => {
+            const container = document.getElementById('modules-grid');
+
+            if (!data.modules || data.modules.length === 0) {
+                container.innerHTML = '<div class="empty-state">No modules found</div>';
+                return;
+            }
+
+            container.innerHTML = data.modules.map(m => {
+                const installed = m.status === 'installed';
+                return `
+                    <div class="module-card" id="module-${m.name}">
+                        <div class="module-header">
+                            <div>
+                                <span class="module-name">${m.name}</span>
+                                <span class="badge ${installed ? 'badge-success' : 'badge-neutral'}">${installed ? 'Installed' : 'Available'}</span>
+                            </div>
+                        </div>
+                        <p class="module-description">${m.description || 'No description'}</p>
+                        <div class="module-actions">
+                            ${installed ? `
+                                <button class="btn btn-secondary btn-sm" onclick="configureModule('${m.name}')">Configure</button>
+                                <button class="btn btn-danger btn-sm" onclick="removeModule('${m.name}')">Remove</button>
+                            ` : `
+                                <button class="btn btn-primary btn-sm" onclick="installModule('${m.name}')">Install</button>
+                            `}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        });
+
+    function installModule(name) {
+        const btn = event.target;
+        btn.disabled = true;
+        btn.textContent = 'Installing...';
+
+        fetch('/api/v1/modules/' + name + '/install', {method: 'POST'})
+            .then(r => r.json())
+            .then(() => {
+                btn.textContent = 'Installed';
+                btn.className = 'btn btn-success btn-sm';
+                btn.onclick = () => configureModule(name);
+                document.getElementById('module-' + name).querySelector('.badge').textContent = 'Installed';
+                document.getElementById('module-' + name).querySelector('.badge').className = 'badge badge-success';
+            })
+            .catch(() => {
+                btn.textContent = 'Install';
+                btn.disabled = false;
+                alert('Installation failed');
+            });
+    }
+
+    function removeModule(name) {
+        if (!confirm(`Remove module ${name}?`)) return;
+
+        fetch('/api/v1/modules/' + name + '/remove', {method: 'POST'})
+            .then(() => {
+                const card = document.getElementById('module-' + name);
+                card.querySelector('.badge').textContent = 'Available';
+                card.querySelector('.badge').className = 'badge badge-neutral';
+                card.querySelector('.module-actions').innerHTML = `
+                    <button class="btn btn-primary btn-sm" onclick="installModule('${name}')">Install</button>
+                `;
+            })
+            .catch(() => alert('Removal failed'));
+    }
+
+    function configureModule(name) {
+        document.getElementById('config-module-name').textContent = name;
+        document.getElementById('config-modal-content').innerHTML = '<div class="empty-state">Loading config...</div>';
+        document.getElementById('module-config-modal').style.display = 'flex';
+
+        fetch('/api/v1/modules/' + name + '/config')
+            .then(r => r.text())
+            .then(config => {
+                document.getElementById('config-modal-content').innerHTML = `
+                    <form id="module-config-form">
+                        <textarea name="config" style="width: 100%; min-height: 400px; font-family: monospace; font-size: 0.8125rem; padding: 1rem; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-primary);">${config}</textarea>
+                        <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem;">
+                            <button type="button" class="btn btn-secondary" onclick="hideConfigModal()">Cancel</button>
+                            <button type="submit" class="btn btn-primary">Save</button>
+                        </div>
+                    </form>
+                `;
+            });
+    }
+
+    function hideConfigModal() {
+        document.getElementById('module-config-modal').style.display = 'none';
+    }
+</script>

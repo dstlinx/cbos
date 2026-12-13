@@ -1,0 +1,562 @@
+# Kernel Configuration Strategy
+
+## Base Kernel: Linux 6.6 LTS / 6.12 LTS
+
+Alpine Linux 3.20 ships with **linux-lts (6.6)**. We track upstream LTS and apply ChromeOS-specific patches.
+
+### Kernel Source
+```
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+Tag: v6.6.y or v6.12.y
+Patches: chromeos-kernel patches (GalliumOS, MrChromebox, upstream)
+```
+
+---
+
+## Configuration Philosophy
+
+### Ultra-Lite Profile (< 100MB RAM target)
+```
+CONFIG_EXPERT=y
+CONFIG_DEBUG_KERNEL=n
+CONFIG_DEBUG_INFO=n
+CONFIG_PRINTK=n                    # Disable printk (use netconsole if needed)
+CONFIG_KALLSYMS=n                  # No symbol table
+CONFIG_BPF_JIT=n                   # No BPF JIT
+CONFIG_MODULES=y                   # But minimal modules
+CONFIG_MODULE_COMPRESS_ZSTD=y      # Compress modules
+CONFIG_STRIP_ASM_SYMS=y            # Strip assembler symbols
+```
+
+### Server Profile (< 200MB RAM target)
+```
+# Ultra-lite base + containers, monitoring, VPN
+CONFIG_CGROUPS=y
+CONFIG_CGROUP_CPUACCT=y
+CONFIG_CGROUP_DEVICE=y
+CONFIG_CGROUP_FREEZER=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_CPUSETS=y
+CONFIG_MEMCG=y
+CONFIG_MEMCG_SWAP=y
+CONFIG_BLK_CGROUP=y
+CONFIG_NET_CLS_CGROUP=y
+CONFIG_CGROUP_BPF=y
+CONFIG_NAMESPACES=y
+CONFIG_UTS_NS=y
+CONFIG_IPC_NS=y
+CONFIG_USER_NS=y
+CONFIG_PID_NS=y
+CONFIG_NET_NS=y
+CONFIG_CGROUP_NAMESPACE=y
+```
+
+---
+
+## Mandatory Configurations (Both Profiles)
+
+### Architecture
+```bash
+CONFIG_64BIT=y
+CONFIG_X86_64=y                    # x86_64
+# CONFIG_ARM64=y                   # ARM64 (separate config)
+CONFIG_SMP=y
+CONFIG_NR_CPUS=64
+CONFIG_PREEMPT_VOLUNTARY=y         # Low latency, good throughput
+CONFIG_HZ=250                      # Lower timer frequency = less wakeups
+CONFIG_HZ_250=y
+```
+
+### Memory Management
+```bash
+CONFIG_TRANSPARENT_HUGEPAGE=y
+CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y
+CONFIG_ZSWAP=y                     # Compressed swap in RAM
+CONFIG_ZSWAP_COMPRESSOR_DEFAULT_ZSTD=y
+CONFIG_ZSWAP_DEFAULT_ON=y
+CONFIG_ZPOOL=y
+CONFIG_ZBUD=y
+CONFIG_Z3FOLD=y
+CONFIG_ZSMALLOC=y
+```
+
+### CPU Frequency & Power
+```bash
+CONFIG_CPU_FREQ=y
+CONFIG_CPU_FREQ_GOV_ONDEMAND=y
+CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
+CONFIG_CPU_FREQ_GOV_POWERSAVE=y
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+CONFIG_X86_INTEL_PSTATE=y          # Intel P-state (modern CPUs)
+CONFIG_X86_ACPI_CPUFREQ=y          # ACPI cpufreq fallback
+CONFIG_CPU_IDLE=y
+CONFIG_CPU_IDLE_GOV_LADDER=y
+CONFIG_CPU_IDLE_GOV_MENU=y
+CONFIG_INTEL_IDLE=y                # Intel idle states
+```
+
+### Chromebook-Specific
+```bash
+# ChromeOS EC (Embedded Controller)
+CONFIG_CHROMEOS_EC=y
+CONFIG_CHROMEOS_EC_LPC=y
+CONFIG_CHROMEOS_EC_I2C=y
+CONFIG_CHROMEOS_EC_PROTO=y
+CONFIG_CHROMEOS_EC_CHARDEV=y
+CONFIG_CHROMEOS_EC_LIGHTBAR=y      # Pixelbook
+CONFIG_CHROMEOS_EC_SYSFS=y
+
+# Chrome Platform Devices
+CONFIG_CHROME_PLATFORMS=y
+CONFIG_CHROMEOS_LAPTOP=y
+CONFIG_CHROMEOS_PSTORE=y
+CONFIG_CHROMEOS_TBMC=y
+
+# I2C for sensors, touchpad
+CONFIG_I2C=y
+CONFIG_I2C_ACPI=y
+CONFIG_I2C_DESIGNWARE_CORE=y
+CONFIG_I2C_DESIGNWARE_PLATFORM=y
+CONFIG_I2C_DESIGNWARE_PCI=y
+CONFIG_I2C_HID=y
+```
+
+### Storage (eMMC/NVMe Optimized)
+```bash
+# Block layer
+CONFIG_BLK_DEV=y
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_BLK_DEV_NVME=y
+CONFIG_NVME_CORE=y
+CONFIG_BLK_DEV_SD=y
+
+# eMMC
+CONFIG_MMC=y
+CONFIG_MMC_BLOCK=y
+CONFIG_MMC_SDHCI=y
+CONFIG_MMC_SDHCI_PCI=y
+CONFIG_MMC_SDHCI_ACPI=y
+CONFIG_MMC_SDHCI_PLTFM=y
+CONFIG_MMC_SPI=y
+
+# Filesystems
+CONFIG_F2FS_FS=y
+CONFIG_F2FS_STAT_FS=y
+CONFIG_F2FS_FS_XATTR=y
+CONFIG_F2FS_FS_POSIX_ACL=y
+CONFIG_F2FS_FS_SECURITY=y
+CONFIG_F2FS_FS_COMPRESSION=y
+CONFIG_F2FS_FS_LZO=y
+CONFIG_F2FS_FS_ZSTD=y
+CONFIG_EXT4_FS=y
+CONFIG_EXT4_FS_POSIX_ACL=y
+CONFIG_EXT4_FS_SECURITY=y
+CONFIG_FAT_FS=y
+CONFIG_VFAT_FS=y
+```
+
+### Networking (VPN, Proxy, Container)
+```bash
+CONFIG_NET=y
+CONFIG_PACKET=y
+CONFIG_UNIX=y
+CONFIG_INET=y
+CONFIG_IP_MULTICAST=y
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_IP_MULTIPLE_TABLES=y
+CONFIG_IP_ROUTE_MULTIPATH=y
+CONFIG_IP_ROUTE_VERBOSE=y
+CONFIG_NET_IPIP=y
+CONFIG_NET_IPGRE_DEMUX=y
+CONFIG_NET_IP_TUNNEL=y
+CONFIG_NET_IPGRE=y
+CONFIG_NET_IPGRE_BROADCAST=y
+CONFIG_IP_MROUTE_COMMON=y
+CONFIG_IP_MROUTE=y
+CONFIG_IP_PIMSM_V1=y
+CONFIG_IP_PIMSM_V2=y
+CONFIG_SYN_COOKIES=y
+CONFIG_NET_IPVTI=y
+CONFIG_NET_UDP_TUNNEL=y
+CONFIG_NET_FOU=y
+CONFIG_NET_FOU_IP_TUNNELS=y
+CONFIG_INET_AH=y
+CONFIG_INET_ESP=y
+CONFIG_INET_ESP_OFFLOAD=y
+CONFIG_INET_IPCOMP=y
+CONFIG_INET_XFRM_TUNNEL=y
+CONFIG_INET_TUNNEL=y
+CONFIG_INET_XFRM_MODE_TRANSPORT=y
+CONFIG_INET_XFRM_MODE_TUNNEL=y
+CONFIG_INET_XFRM_MODE_BEET=y
+CONFIG_INET_DIAG=y
+CONFIG_INET_TCP_DIAG=y
+CONFIG_INET_UDP_DIAG=y
+CONFIG_INET_RAW_DIAG=y
+CONFIG_INET_DIAG_DESTROY=y
+
+# WireGuard
+CONFIG_WIREGUARD=y
+
+# IPv6
+CONFIG_IPV6=y
+CONFIG_IPV6_ROUTER_PREF=y
+CONFIG_IPV6_ROUTE_INFO=y
+CONFIG_IPV6_OPTIMISTIC_DAD=y
+CONFIG_INET6_AH=y
+CONFIG_INET6_ESP=y
+CONFIG_INET6_ESP_OFFLOAD=y
+CONFIG_INET6_IPCOMP=y
+CONFIG_IPV6_MROUTE=y
+CONFIG_IPV6_MROUTE_MULTIPLE_TABLES=y
+CONFIG_IPV6_PIMSM_V2=y
+CONFIG_IPV6_SEG6_LWTUNNEL=y
+CONFIG_IPV6_SEG6_HMAC=y
+CONFIG_IPV6_RPL_LWTUNNEL=y
+
+# Netfilter (firewall, NAT)
+CONFIG_NETFILTER=y
+CONFIG_NETFILTER_ADVANCED=y
+CONFIG_NETFILTER_INGRESS=y
+CONFIG_NETFILTER_NETLINK=y
+CONFIG_NETFILTER_NETLINK_ACCT=y
+CONFIG_NETFILTER_NETLINK_QUEUE=y
+CONFIG_NETFILTER_NETLINK_LOG=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_LOG_COMMON=y
+CONFIG_NF_LOG_NETDEV=y
+CONFIG_NF_CONNTRACK_MARK=y
+CONFIG_NF_CONNTRACK_ZONES=y
+CONFIG_NF_CONNTRACK_PROCFS=y
+CONFIG_NF_CONNTRACK_EVENTS=y
+CONFIG_NF_CONNTRACK_TIMEOUT=y
+CONFIG_NF_CONNTRACK_TIMESTAMP=y
+CONFIG_NF_CONNTRACK_LABELS=y
+CONFIG_NF_CT_PROTO_DCCP=y
+CONFIG_NF_CT_PROTO_GRE=y
+CONFIG_NF_CT_PROTO_SCTP=y
+CONFIG_NF_CT_PROTO_UDPLITE=y
+CONFIG_NF_NAT=y
+CONFIG_NF_NAT_AMANDA=y
+CONFIG_NF_NAT_FTP=y
+CONFIG_NF_NAT_IRC=y
+CONFIG_NF_NAT_SIP=y
+CONFIG_NF_NAT_TFTP=y
+CONFIG_NF_NAT_REDIRECT=y
+CONFIG_NF_NAT_MASQUERADE=y
+CONFIG_NETFILTER_XTABLES=y
+CONFIG_NETFILTER_XT_MARK=y
+CONFIG_NETFILTER_XT_CONNMARK=y
+CONFIG_NETFILTER_XT_SET=y
+CONFIG_NETFILTER_XT_TARGET_CHECKSUM=y
+CONFIG_NETFILTER_XT_TARGET_CT=y
+CONFIG_NETFILTER_XT_TARGET_DSCP=y
+CONFIG_NETFILTER_XT_TARGET_HL=y
+CONFIG_NETFILTER_XT_TARGET_LED=y
+CONFIG_NETFILTER_XT_TARGET_LOG=y
+CONFIG_NETFILTER_XT_TARGET_MARK=y
+CONFIG_NETFILTER_XT_TARGET_NFLOG=y
+CONFIG_NETFILTER_XT_TARGET_NFQUEUE=y
+CONFIG_NETFILTER_XT_TARGET_NOTRACK=y
+CONFIG_NETFILTER_XT_TARGET_RATEEST=y
+CONFIG_NETFILTER_XT_TARGET_REDIRECT=y
+CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
+CONFIG_NETFILTER_XT_TARGET_TCPOPTSTRIP=y
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_NETFILTER_XT_MATCH_BPF=y
+CONFIG_NETFILTER_XT_MATCH_CGROUP=y
+CONFIG_NETFILTER_XT_MATCH_CLUSTER=y
+CONFIG_NETFILTER_XT_MATCH_COMMENT=y
+CONFIG_NETFILTER_XT_MATCH_CONNBYTES=y
+CONFIG_NETFILTER_XT_MATCH_CONNLABEL=y
+CONFIG_NF_NAT_IPV4=y
+CONFIG_NF_NAT_IPV6=y
+CONFIG_NFT_CHAIN_NAT_IPV4=y
+CONFIG_NFT_CHAIN_NAT_IPV6=y
+CONFIG_NFT_MASQ_IPV4=y
+CONFIG_NFT_MASQ_IPV6=y
+CONFIG_NFT_REDIR_IPV4=y
+CONFIG_NFT_REDIR_IPV6=y
+```
+
+### Virtualization (Containers, KVM)
+```bash
+CONFIG_VIRTUALIZATION=y
+CONFIG_KVM=y
+CONFIG_KVM_INTEL=y
+CONFIG_KVM_AMD=y
+CONFIG_KVM_MMU_AUDIT=y
+CONFIG_VHOST_NET=y
+CONFIG_VHOST_SCSI=y
+CONFIG_VHOST_VSOCK=y
+CONFIG_VHOST=y
+CONFIG_VIRTIO=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_PCI_LEGACY=y
+CONFIG_VIRTIO_BALLOON=y
+CONFIG_VIRTIO_INPUT=y
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y
+```
+
+### Security
+```bash
+CONFIG_SECURITY=y
+CONFIG_SECURITY_NETWORK=y
+CONFIG_SECURITY_PATH=y
+CONFIG_SECURITY_YAMA=y
+CONFIG_SECURITY_YAMA_STACKED=y
+CONFIG_INTEGRITY=y
+CONFIG_INTEGRITY_SIGNATURE=y
+CONFIG_INTEGRITY_ASYMMETRIC_KEYS=y
+CONFIG_IMA=y
+CONFIG_IMA_MEASURE_PCR_IDX=10
+CONFIG_IMA_LSM_RULES=y
+CONFIG_IMA_APPRAISE=y
+CONFIG_IMA_APPRAISE_BOOTPARAM=y
+CONFIG_EVM=y
+CONFIG_EVM_HMAC_VERSION=2
+CONFIG_DEFAULT_SECURITY_DAC=y
+CONFIG_LSM="landlock,lockdown,yama,ima,evm"
+```
+
+### Crypto (WireGuard, VPN, HTTPS)
+```bash
+CONFIG_CRYPTO=y
+CONFIG_CRYPTO_ALGAPI=y
+CONFIG_CRYPTO_AEAD=y
+CONFIG_CRYPTO_BLKCIPHER=y
+CONFIG_CRYPTO_HASH=y
+CONFIG_CRYPTO_RNG=y
+CONFIG_CRYPTO_RSA=y
+CONFIG_CRYPTO_DH=y
+CONFIG_CRYPTO_ECDH=y
+CONFIG_CRYPTO_ECDSA=y
+CONFIG_CRYPTO_CURVE25519=y
+CONFIG_CRYPTO_CHACHA20=y
+CONFIG_CRYPTO_CHACHA20POLY1305=y
+CONFIG_CRYPTO_POLY1305=y
+CONFIG_CRYPTO_AES=y
+CONFIG_CRYPTO_AES_NI_INTEL=y
+CONFIG_CRYPTO_SHA256=y
+CONFIG_CRYPTO_SHA512=y
+CONFIG_CRYPTO_BLAKE2B=y
+CONFIG_CRYPTO_HMAC=y
+CONFIG_CRYPTO_USER_API_HASH=y
+CONFIG_CRYPTO_USER_API_SKCIPHER=y
+CONFIG_CRYPTO_USER_API_AEAD=y
+CONFIG_CRYPTO_USER_API_RNG=y
+```
+
+### Debug/Trace (Disabled for production)
+```bash
+CONFIG_DEBUG_KERNEL=n
+CONFIG_DEBUG_INFO=n
+CONFIG_DEBUG_FS=n
+CONFIG_FTRACE=n
+CONFIG_FUNCTION_TRACER=n
+CONFIG_STACK_TRACER=n
+CONFIG_BLK_DEV_IO_TRACE=n
+CONFIG_KPROBES=n
+CONFIG_KRETPROBES=n
+CONFIG_UPROBES=n
+CONFIG_PERF_EVENTS=n
+CONFIG_PROFILING=n
+CONFIG_OPROFILE=n
+```
+
+---
+
+## Profile-Specific Config Fragments
+
+### Ultra-Lite Fragment (`configs/kernel/ultra-lite.conf`)
+```bash
+# Minimal modules
+CONFIG_MODULES=y
+CONFIG_MODVERSIONS=y
+CONFIG_MODULE_SRCVERSION_ALL=y
+CONFIG_MODULE_COMPRESS_ZSTD=y
+CONFIG_TRIM_UNUSED_KSYMS=y
+CONFIG_UNUSED_KSYMS_WHITELIST=""
+
+# Only essential drivers built-in
+CONFIG_BLK_DEV_SD=y
+CONFIG_SCSI_MOD=y
+CONFIG_SCSI_DMA=y
+CONFIG_SCSI_PROC_FS=y
+CONFIG_ATA=y
+CONFIG_SATA_AHCI=y
+CONFIG_PATA_ACPI=y
+
+# Network: only wired + basic wireless
+CONFIG_NETDEVICES=y
+CONFIG_ETHERNET=y
+CONFIG_NET_VENDOR_INTEL=y
+CONFIG_NET_VENDOR_REALTEK=y
+CONFIG_WLAN=y
+CONFIG_WLAN_VENDOR_INTEL=y
+CONFIG_IWLWIFI=y
+CONFIG_IWLMVM=y
+
+# No USB gadget, no Bluetooth, no sound
+CONFIG_USB_GADGET=n
+CONFIG_BT=n
+CONFIG_SOUND=n
+```
+
+### Server Fragment (`configs/kernel/server.conf`)
+```bash
+# Includes ultra-lite +
+# Container support
+CONFIG_CGROUPS=y
+CONFIG_CGROUP_CPUACCT=y
+CONFIG_CGROUP_DEVICE=y
+CONFIG_CGROUP_FREEZER=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_CPUSETS=y
+CONFIG_MEMCG=y
+CONFIG_MEMCG_SWAP=y
+CONFIG_BLK_CGROUP=y
+CONFIG_NET_CLS_CGROUP=y
+CONFIG_CGROUP_BPF=y
+CONFIG_NAMESPACES=y
+CONFIG_UTS_NS=y
+CONFIG_IPC_NS=y
+CONFIG_USER_NS=y
+CONFIG_PID_NS=y
+CONFIG_NET_NS=y
+CONFIG_CGROUP_NAMESPACE=y
+
+# More network drivers
+CONFIG_WLAN_VENDOR_BROADCOM=y
+CONFIG_BRCMUTIL=y
+CONFIG_BRCMFMAC=y
+CONFIG_BRCMFMAC_PROTO_BCDC=y
+CONFIG_BRCMFMAC_SDIO=y
+CONFIG_BRCMFMAC_USB=y
+CONFIG_BRCMFMAC_PCIE=y
+
+# USB support for external devices
+CONFIG_USB=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_STORAGE=y
+CONFIG_USB_UAS=y
+
+# Filesystems for external drives
+CONFIG_FS_DAX=y
+CONFIG_BTRFS_FS=y
+CONFIG_XFS_FS=y
+CONFIG_NFS_FS=y
+CONFIG_NFS_V3=y
+CONFIG_NFS_V4=y
+CONFIG_NFS_V4_1=y
+CONFIG_NFS_V4_2=y
+CONFIG_CIFS=y
+CONFIG_CIFS_ALLOW_INSECURE_LEGACY=y
+CONFIG_CIFS_WEAK_PW_HASH=y
+CONFIG_CIFS_UPCALL=y
+CONFIG_CIFS_XATTR=y
+CONFIG_CIFS_POSIX=y
+CONFIG_CIFS_DEBUG=n
+CONFIG_CIFS_DFS_UPCALL=y
+CONFIG_CIFS_SMB_DIRECT=y
+```
+
+---
+
+## Build Process
+
+### 1. Fetch Sources
+```bash
+# Alpine kernel source
+git clone https://gitlab.alpinelinux.org/alpine/aports.git
+cd aports/main/linux-lts
+# Or upstream
+git clone --depth=1 --branch=v6.6.y https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+```
+
+### 2. Apply Patches
+```bash
+# ChromeOS patches from GalliumOS/MrChromebox
+for patch in patches/chromeos/*.patch; do
+    patch -p1 < "$patch"
+done
+```
+
+### 3. Generate Config
+```bash
+# Start with Alpine config
+make defconfig
+# Merge profile fragment
+scripts/kconfig/merge_config.sh .config configs/kernel/ultra-lite.conf
+# Or for server
+scripts/kconfig/merge_config.sh .config configs/kernel/server.conf
+```
+
+### 4. Build
+```bash
+make -j$(nproc) bzImage modules dtbs
+make -j$(nproc) INSTALL_MOD_STRIP=1 modules_install
+```
+
+### 5. Sign (UEFI Secure Boot)
+```bash
+sbsign --key db.key --cert db.crt --output vmlinuz-signed arch/x86/boot/bzImage
+```
+
+### 6. Package for Alpine
+```bash
+# Create APKBUILD for cbos-kernel-ultra-lite / cbos-kernel-server
+# Install to /boot/vmlinuz-cbos-<profile>
+# Generate initramfs with mkinitfs
+```
+
+---
+
+## Kernel Command Line
+
+### Ultra-Lite
+```bash
+root=/dev/mmcblk0p3 rootfstype=f2fs ro quiet \
+  mitigations=off \
+  noibrs noibpb nopti nospectre_v2 nospectre_v1 l1tf=off nospec_store_bypass_disable no_stf_barrier \
+  module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel,snd_soc_skl,snd_soc_sst_ipc \
+  init=/sbin/init
+```
+
+### Server
+```bash
+root=/dev/mmcblk0p3 rootfstype=f2fs ro quiet \
+  cgroup_enable=memory swapaccount=1 \
+  mitigations=auto \
+  module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel \
+  init=/sbin/init
+```
+
+---
+
+## Size Targets
+
+| Profile | vmlinuz | modules (compressed) | initramfs | Total |
+|---------|---------|---------------------|-----------|-------|
+| Ultra-Lite | ~4 MB | ~8 MB | ~6 MB | **~18 MB** |
+| Server | ~6 MB | ~25 MB | ~12 MB | **~43 MB** |
+
+---
+
+## Validation Checklist
+
+- [ ] Boots on target hardware (UEFI + legacy)
+- [ ] All storage detected (eMMC, NVMe, USB)
+- [ ] Network interfaces up (WiFi + Ethernet)
+- [ ] CPU frequency scaling functional
+- [ ] Temperature sensors readable
+- [ ] ChromeOS EC communication works
+- [ ] WireGuard module loads
+- [ ] KVM functional (if CPU supports)
+- [ ] cgroups v2 mounted
+- [ ] f2fs mount with compression
+- [ ] TRIM/discard works
+- [ ] Suspend blocked (server) / works (if enabled)
+- [ ] Secure Boot validation (if enabled)

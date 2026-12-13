@@ -1,0 +1,35 @@
+name: proxy
+version: 1.0.0
+description: Proxy services (Dante SOCKS5, TinyProxy HTTP, AdGuard Home, Pi-hole DNS filtering)
+category: networking
+profile: server
+depends: []
+provides:
+  - dante
+  - tinyproxy
+  - adguard-home
+  - pihole
+config_file: /etc/cbos/modules/proxy.yaml
+services:
+  - danted
+  - tinyproxy
+  - adguard-home
+  - pihole
+ports:
+  - 1080/tcp   # Dante SOCKS5
+  - 8888/tcp   # TinyProxy HTTP
+  - 53/udp     # DNS (AdGuard/Pi-hole)
+  - 53/tcp     # DNS TCP
+  - 80/tcp     # AdGuard/Pi-hole Web UI
+  - 443/tcp    # AdGuard/Pi-hole HTTPS
+  - 3000/tcp   # AdGuard Home default
+  - 8080/tcp   # Pi-hole Web UI
+firewall_rules:
+  - "tcp 1080 accept Dante SOCKS5"
+  - "tcp 8888 accept TinyProxy HTTP"
+  - "udp 53 accept DNS"
+  - "tcp 53 accept DNS TCP"
+  - "tcp 80 accept Proxy Web UI"
+  - "tcp 443 accept Proxy HTTPS"
+  - "tcp 3000 accept AdGuard Home"
+  - "tcp 8080 accept Pi-hole Web UI"

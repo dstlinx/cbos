@@ -1,0 +1,17 @@
+name: containers
+version: 1.0.0
+description: Container runtime (Podman, Docker-compatible CLI, rootless containers)
+category: infrastructure
+profile: server
+depends: []
+provides:
+  - podman
+  - docker-cli
+  - podman-compose
+  - containerd
+config_file: /etc/cbos/modules/containers.yaml
+services:
+  - podman.socket
+  - podman-auto-update.timer
+ports: []
+firewall_rules: []

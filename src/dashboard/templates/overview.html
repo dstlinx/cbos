@@ -1,0 +1,152 @@
+<!-- Overview Partial -->
+<div class="overview-page">
+    <div class="grid grid-4" style="margin-bottom: 1.5rem;">
+        <div class="metric-card">
+            <div class="metric-header">
+                <span class="metric-label">CPU Usage</span>
+                <svg class="nav-icon" style="color: var(--accent-primary);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect></svg>
+            </div>
+            <div class="metric-value" id="cpu-usage">--%</div>
+            <div class="metric-bar"><div class="metric-bar-fill" id="cpu-bar" style="width: 0%"></div></div>
+        </div>
+
+        <div class="metric-card">
+            <div class="metric-header">
+                <span class="metric-label">Memory</span>
+                <svg class="nav-icon" style="color: var(--success);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
+            </div>
+            <div class="metric-value" id="mem-used">-- / --</div>
+            <div class="metric-bar"><div class="metric-bar-fill" id="mem-bar" style="width: 0%"></div></div>
+        </div>
+
+        <div class="metric-card">
+            <div class="metric-header">
+                <span class="metric-label">Disk</span>
+                <svg class="nav-icon" style="color: var(--warning);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="12" x2="2" y2="12"></line><path d="M5.45 5.11L2 12l6 6 9-9-9-9z"></path></svg>
+            </div>
+            <div class="metric-value" id="disk-used">-- / --</div>
+            <div class="metric-bar"><div class="metric-bar-fill" id="disk-bar" style="width: 0%"></div></div>
+        </div>
+
+        <div class="metric-card">
+            <div class="metric-header">
+                <span class="metric-label">Uptime</span>
+                <svg class="nav-icon" style="color: var(--text-muted);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+            </div>
+            <div class="metric-value" style="font-size: 1.25rem;" id="uptime-value">--</div>
+        </div>
+    </div>
+
+    <div class="grid grid-2">
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">System Information</h3>
+            </div>
+            <div class="grid grid-2" style="gap: 0.75rem;">
+                <div>
+                    <span class="text-muted text-sm">Hostname</span>
+                    <div class="font-mono" id="sys-hostname">--</div>
+                </div>
+                <div>
+                    <span class="text-muted text-sm">Kernel</span>
+                    <div class="font-mono" id="sys-kernel">--</div>
+                </div>
+                <div>
+                    <span class="text-muted text-sm">Architecture</span>
+                    <div class="font-mono" id="sys-arch">--</div>
+                </div>
+                <div>
+                    <span class="text-muted text-sm">Profile</span>
+                    <div class="font-mono" id="sys-profile">--</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h3 class="card-title">Key Services</h3>
+            </div>
+            <div class="service-list" id="service-list">
+                <div class="empty-state">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
+                    <h3>Loading services...</h3>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+        <div class="card-header">
+            <h3 class="card-title">Network Interfaces</h3>
+        </div>
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Interface</th>
+                        <th>IP Address</th>
+                        <th>MAC Address</th>
+                        <th>Status</th>
+                        <th>Speed</th>
+                    </tr>
+                </thead>
+                <tbody id="network-interfaces">
+                    <tr><td colspan="5" class="text-center text-muted">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Load system info
+    fetch('/api/v1/system')
+        .then(r => r.json())
+        .then(data => {
+            document.getElementById('sys-hostname').textContent = data.hostname || 'cbos';
+            document.getElementById('sys-kernel').textContent = 'Linux ' + (data.kernel || 'unknown');
+            document.getElementById('sys-arch').textContent = data.arch || 'unknown';
+            document.getElementById('sys-profile').textContent = '{{ .Profile }}';
+        });
+
+    // Load services
+    fetch('/api/v1/services')
+        .then(r => r.json())
+        .then(services => {
+            const container = document.getElementById('service-list');
+            if (services.length === 0) {
+                container.innerHTML = '<div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg><h3>No services found</h3></div>';
+                return;
+            }
+            container.innerHTML = services.map(svc => `
+                <div class="service-item">
+                    <div class="service-info">
+                        <span class="status-dot-small ${svc.sub === 'running' ? 'active' : svc.sub === 'failed' ? 'failed' : 'inactive'}"></span>
+                        <span class="service-name">${svc.name}</span>
+                    </div>
+                    <div class="service-status">
+                        <span class="badge ${svc.sub === 'running' ? 'badge-success' : svc.sub === 'failed' ? 'badge-danger' : 'badge-neutral'}">${svc.sub}</span>
+                        <div class="service-actions">
+                            <button class="btn btn-ghost btn-sm" hx-post="/api/v1/services/${svc.name}/restart" hx-target="closest .service-item" hx-swap="outerHTML">Restart</button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        });
+
+    // Load network interfaces
+    fetch('/api/v1/network/interfaces')
+        .then(r => r.json())
+        .then(data => {
+            const tbody = document.getElementById('network-interfaces');
+            tbody.innerHTML = data.map(iface => `
+                <tr>
+                    <td>${iface.ifname}</td>
+                    <td>${iface.addr_info?.map(a => a.local).join(', ') || 'N/A'}</td>
+                    <td>${iface.address || 'N/A'}</td>
+                    <td><span class="badge ${iface.operstate === 'UP' ? 'badge-success' : 'badge-neutral'}">${iface.operstate}</span></td>
+                    <td>${iface.speed || 'N/A'}</td>
+                </tr>
+            `).join('');
+        });
+</script>
