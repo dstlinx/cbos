@@ -3,7 +3,7 @@
 
 VERSION := 1.0.0
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
 # Default targets
 .DEFAULT_GOAL := help

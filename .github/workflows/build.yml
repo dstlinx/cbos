@@ -40,15 +40,14 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ github.event.inputs.profile || 'ultra-lite' }} (${{ github.event.inputs.arch || 'x86_64' }})
+    name: Build ${{ matrix.profile }} (${{ matrix.arch }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - profile: ${{ github.event.inputs.profile || 'ultra-lite' }}
-            arch: ${{ github.event.inputs.arch || 'x86_64' }}
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["ultra-lite","server"]' || format('["{0}"]', github.event.inputs.profile || 'ultra-lite')) }}
+        arch: [x86_64]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -72,6 +71,7 @@ jobs:
             -e PROFILE=${{ matrix.profile }} \
             -e ARCH=${{ matrix.arch }} \
             -e KERNEL_VERSION=${KERNEL_VERSION} \
+            -e GIT_COMMIT="${GITHUB_SHA}" \
             cbos-builder make build-${{ matrix.profile }}
 
       - name: Verify ISO and collect artifacts
