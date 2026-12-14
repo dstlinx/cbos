@@ -1,7 +1,5 @@
 #!/bin/bash
-# Build CBOS bootable ISO image
-# Usage: ./build-iso.sh [ultra-lite|server] [output_iso]
-
+# Build a CBOS diagnostic live ISO without installing to an internal disk.
 set -euo pipefail
 
 PROFILE="${1:-ultra-lite}"
@@ -10,132 +8,48 @@ ARCH="${ARCH:-x86_64}"
 KERNEL_VERSION="${KERNEL_VERSION:-6.6.52}"
 BUILD_ROOT="${BUILD_ROOT:-/tmp/cbos-build}"
 KERNEL_DIR="${KERNEL_DIR:-$BUILD_ROOT/kernel-$PROFILE}"
-INITRAMFS_DIR="${INITRAMFS_DIR:-$BUILD_ROOT/initramfs-$PROFILE}"
-ROOTFS_TARBALL="${ROOTFS_TARBALL:-$(dirname "$OUTPUT_ISO")/cbos-rootfs-$PROFILE.tar.zst}"
+ROOTFS_DIR="${ROOTFS_DIR:-$BUILD_ROOT/rootfs-$PROFILE}"
+BUSYBOX_STATIC="${BUSYBOX_STATIC:-/bin/busybox.static}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-BUILD_DIR="/tmp/cbos-iso-build-$PROFILE"
+die() { echo "ERROR: $*" >&2; exit 1; }
+case "$PROFILE" in ultra-lite|server) ;; *) die "Unknown profile: $PROFILE" ;; esac
+[[ "$ARCH" == x86_64 ]] || die "Live ISO creation is supported on x86_64 only"
+[[ -x "$ROOTFS_DIR/sbin/init" ]] || die "Missing target root filesystem at $ROOTFS_DIR"
+[[ -x "$BUSYBOX_STATIC" ]] || die "Install busybox-static (expected $BUSYBOX_STATIC)"
+[[ -s "$KERNEL_DIR/artifacts/boot/vmlinuz-cbos-$PROFILE" ]] || die "Missing target kernel"
+command -v grub-mkrescue >/dev/null || die "grub-mkrescue is required"
 
-log() { echo "[$(date '+%H:%M:%S')] $*"; }
-die() { log "ERROR: $*"; exit 1; }
+stage="$(mktemp -d)"
+trap 'rm -rf -- "$stage"' EXIT
+tree="$stage/iso"
+ram="$stage/initramfs"
+mkdir -p "$tree/boot/grub" "$ram/bin" "$ram/dev" "$ram/proc" "$ram/sys" "$ram/run" "$(dirname -- "$OUTPUT_ISO")"
+cp "$KERNEL_DIR/artifacts/boot/vmlinuz-cbos-$PROFILE" "$tree/boot/vmlinuz"
+install -m 0755 "$BUSYBOX_STATIC" "$ram/bin/busybox"
+install -m 0755 "$SCRIPT_DIR/live-init.sh" "$ram/init"
+for applet in sh mount umount mkdir readlink seq sleep switch_root cat; do
+    ln -s busybox "$ram/bin/$applet"
+done
+(cd "$ram" && find . -print0 | cpio --null -o -H newc --owner=0:0 --quiet | gzip -9) >"$tree/boot/initramfs-live.gz"
+mksquashfs "$ROOTFS_DIR" "$tree/cbos-live.squashfs" -noappend -comp zstd -processors 2 -no-progress
+printf '%s\n' "$PROFILE $KERNEL_VERSION" >"$tree/CBOS-LIVE"
 
-main() {
-    case "$PROFILE" in
-        ultra-lite|server) ;;
-        *) die "Unknown profile: $PROFILE" ;;
-    esac
-
-    log "Building $PROFILE ISO for $ARCH"
-    log "Output: $OUTPUT_ISO"
-
-    rm -rf "$BUILD_DIR"
-    mkdir -p "$BUILD_DIR/boot/grub"
-    mkdir -p "$(dirname "$OUTPUT_ISO")"
-
-    # Copy kernel and initramfs
-    log "Copying kernel and initramfs..."
-    cp "$KERNEL_DIR/artifacts/boot/vmlinuz-cbos-$PROFILE" "$BUILD_DIR/boot/"
-    cp "$INITRAMFS_DIR/initramfs-cbos-$PROFILE" "$BUILD_DIR/boot/"
-    cp "$INITRAMFS_DIR/initramfs-cbos-$PROFILE-fallback" "$BUILD_DIR/boot/"
-
-    # Copy DTBs for ARM64
-    if [ "$ARCH" = "aarch64" ] && [ -d "$KERNEL_DIR/artifacts/boot/dtb" ]; then
-        cp -r "$KERNEL_DIR/artifacts/boot/dtb" "$BUILD_DIR/boot/"
-    fi
-
-    log "Setting up GRUB..."
-    setup_grub
-
-    # Rootfs
-    log "Copying rootfs..."
-    setup_rootfs
-
-    # Create ISO
-    log "Creating ISO image..."
-    create_iso
-
-    log "ISO created: $OUTPUT_ISO"
-    log "Size: $(du -h "$OUTPUT_ISO" | cut -f1)"
-}
-
-setup_grub() {
-    # GRUB boot menu
-    cat > "$BUILD_DIR/boot/grub/grub.cfg" <<EOF
-set timeout=3
+cat >"$tree/boot/grub/grub.cfg" <<EOF_CFG
 set default=0
-terminal_output console
-terminal_input console
+set timeout=3
+search --no-floppy --file --set=root /CBOS-LIVE
 
-insmod part_gpt
-insmod part_msdos
-insmod f2fs
-insmod ext2
-insmod gzio
-insmod linux
-insmod echo
-insmod search_fs_uuid
-insmod chain
-
-menuentry "Chromebook Server OS ($PROFILE Profile)" {
-    echo "Loading CBOS $PROFILE..."
-    linux /boot/vmlinuz-cbos-$PROFILE root=/dev/mmcblk0p3 rootfstype=f2fs ro quiet $(profile_kernel_args)
-    initrd /boot/initramfs-cbos-$PROFILE
+menuentry "CBOS $PROFILE - Live USB test (no install)" {
+    linux /boot/vmlinuz rdinit=/init console=ttyS0,115200n8 console=tty0
+    initrd /boot/initramfs-live.gz
 }
-
-menuentry "Chromebook Server OS ($PROFILE Profile - Recovery)" {
-    echo "Loading CBOS $PROFILE (Recovery)..."
-    linux /boot/vmlinuz-cbos-$PROFILE root=/dev/mmcblk0p3 rootfstype=f2fs ro quiet single
-    initrd /boot/initramfs-cbos-$PROFILE-fallback
+menuentry "CBOS $PROFILE - Live USB test (serial console)" {
+    linux /boot/vmlinuz rdinit=/init console=tty0 console=ttyS0,115200n8
+    initrd /boot/initramfs-live.gz
 }
-
-submenu "Advanced Options" {
-    menuentry "CBOS $PROFILE (Debug)" {
-        linux /boot/vmlinuz-cbos-$PROFILE root=/dev/mmcblk0p3 rootfstype=f2fs ro debug
-        initrd /boot/initramfs-cbos-$PROFILE
-    }
-    menuentry "CBOS $PROFILE (Single User)" {
-        linux /boot/vmlinuz-cbos-$PROFILE root=/dev/mmcblk0p3 rootfstype=f2fs ro single
-        initrd /boot/initramfs-cbos-$PROFILE
-    }
-}
-EOF
-
-}
-
-setup_rootfs() {
-    # Copy rootfs tarball for installation
-    [ -f "$ROOTFS_TARBALL" ] || die "Rootfs tarball not found at $ROOTFS_TARBALL"
-    cp "$ROOTFS_TARBALL" "$BUILD_DIR/cbos-rootfs-$PROFILE.tar.zst"
-
-    # Version info
-    cat > "$BUILD_DIR/VERSION" <<EOF
-CBOS_VERSION=1.0.0-$PROFILE
-BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-KERNEL_VERSION=$KERNEL_VERSION
-ARCH=$ARCH
-PROFILE=$PROFILE
-EOF
-}
-
-profile_kernel_args() {
-    case "$PROFILE" in
-        ultra-lite)
-            echo "mitigations=off noibrs noibpb nopti nospectre_v2 nospectre_v1 l1tf=off nospec_store_bypass_disable no_stf_barrier module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel,snd_soc_skl,snd_soc_sst_ipc"
-            ;;
-        server)
-            echo "cgroup_enable=memory swapaccount=1 mitigations=auto module_blacklist=btusb,btrtl,btintel,btbcm,snd_hda_intel"
-            ;;
-    esac
-}
-
-create_iso() {
-    command -v grub-mkrescue >/dev/null 2>&1 || die "grub-mkrescue is required to create a bootable ISO"
-    # Keep diagnostics in stdout/stderr, not inside the ISO staging tree.
-    grub-mkrescue \
-        --product-name="Chromebook Server OS" \
-        --product-version="$PROFILE" \
-        --output="$OUTPUT_ISO" \
-        "$BUILD_DIR"
-    [ -s "$OUTPUT_ISO" ] || die "GRUB did not create an ISO at $OUTPUT_ISO"
-}
-
-main "$@"
+EOF_CFG
+# Diagnostics go to CI, not into the directory being turned into an ISO.
+grub-mkrescue --output="$OUTPUT_ISO" "$tree"
+[[ -s "$OUTPUT_ISO" ]] || die "GRUB did not create an ISO at $OUTPUT_ISO"
+echo "Live ISO created: $OUTPUT_ISO"

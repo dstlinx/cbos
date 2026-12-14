@@ -36,7 +36,7 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 # Build targets
-all: kernel rootfs initramfs iso dashboard ## Build everything
+all: kernel rootfs iso dashboard ## Build everything
 
 kernel: ## Build kernel
 	@echo "Building kernel for $(PROFILE) ($(ARCH))..."
@@ -58,7 +58,7 @@ initramfs: kernel rootfs ## Build initramfs
 	@mkdir -p $(BUILD_ROOT)
 	@bash ./scripts/build-initramfs.sh $(PROFILE) $(KERNEL_VERSION) $(BUILD_ROOT)/initramfs-$(PROFILE)
 
-iso: kernel rootfs initramfs ## Build ISO image
+iso: kernel rootfs ## Build ISO image
 	@echo "Building ISO for $(PROFILE)..."
 	@mkdir -p $(OUTPUT_DIR)
 	@BUILD_ROOT=$(BUILD_ROOT) ARCH=$(ARCH) KERNEL_VERSION=$(KERNEL_VERSION) bash ./scripts/build-iso.sh $(PROFILE) $(OUTPUT_DIR)/cbos-$(PROFILE)-$(shell date +%Y%m%d).iso
