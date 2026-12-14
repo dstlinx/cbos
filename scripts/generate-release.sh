@@ -84,14 +84,14 @@ build_profile_arch() {
 
     # Build kernel
     log "  Building kernel..."
-    "$SCRIPT_DIR/build-kernel.sh" "$profile" "$build_dir/kernel" || {
+    bash "$SCRIPT_DIR/build-kernel.sh" "$profile" "$build_dir/kernel" || {
         error "Kernel build failed for $profile-$arch"
         return 1
     }
 
     # Build rootfs
     log "  Building rootfs..."
-    "$SCRIPT_DIR/build-rootfs.sh" "$profile" "$build_dir/rootfs" || {
+    bash "$SCRIPT_DIR/build-rootfs.sh" "$profile" "$build_dir/rootfs" || {
         error "Rootfs build failed for $profile-$arch"
         return 1
     }
@@ -107,7 +107,7 @@ build_profile_arch() {
     # Build initramfs
     log "  Building initramfs..."
     local kernel_version=$(cat "$build_dir/kernel/version" 2>/dev/null || echo "6.6.52")
-    "$SCRIPT_DIR/build-initramfs.sh" "$profile" "$kernel_version" "$build_dir/initramfs" || {
+    bash "$SCRIPT_DIR/build-initramfs.sh" "$profile" "$kernel_version" "$build_dir/initramfs" || {
         error "Initramfs build failed for $profile-$arch"
         return 1
     }
@@ -117,7 +117,7 @@ build_profile_arch() {
     KERNEL_DIR="$build_dir/kernel" \
     INITRAMFS_DIR="$build_dir/initramfs" \
     ROOTFS_TARBALL="$OUTPUT_DIR/cbos-rootfs-$profile-$arch.tar.zst" \
-        "$SCRIPT_DIR/build-iso.sh" "$profile" "$OUTPUT_DIR/cbos-$profile-$arch-$(date +%Y%m%d).iso" || {
+        bash "$SCRIPT_DIR/build-iso.sh" "$profile" "$OUTPUT_DIR/cbos-$profile-$arch-$(date +%Y%m%d).iso" || {
         error "ISO build failed for $profile-$arch"
         return 1
     }

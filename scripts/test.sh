@@ -14,12 +14,14 @@ pass() { log "PASS: $*"; }
 run_test() {
     local name="$1"
     local cmd="$2"
+    local output
 
     log "Running: $name"
-    if eval "$cmd" >/dev/null 2>&1; then
+    if output=$(eval "$cmd" 2>&1); then
         pass "$name"
         return 0
     else
+        log "$output"
         fail "$name"
         return 1
     fi

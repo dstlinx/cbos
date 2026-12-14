@@ -24,11 +24,11 @@ main() {
 
     # Build kernel
     log "Step 1/5: Building kernel..."
-    "$SCRIPT_DIR/build-kernel.sh" "$PROFILE" "$BUILD_ROOT/kernel-$PROFILE"
+    bash "$SCRIPT_DIR/build-kernel.sh" "$PROFILE" "$BUILD_ROOT/kernel-$PROFILE"
 
     # Build rootfs
     log "Step 2/5: Building rootfs..."
-    "$SCRIPT_DIR/build-rootfs.sh" "$PROFILE" "$BUILD_ROOT/rootfs-$PROFILE"
+    bash "$SCRIPT_DIR/build-rootfs.sh" "$PROFILE" "$BUILD_ROOT/rootfs-$PROFILE"
 
     # Create rootfs tarball
     log "Creating rootfs tarball..."
@@ -37,11 +37,11 @@ main() {
 
     # Build initramfs
     log "Step 3/5: Building initramfs..."
-    "$SCRIPT_DIR/build-initramfs.sh" "$PROFILE" "$KERNEL_VERSION" "$BUILD_ROOT/initramfs-$PROFILE"
+    bash "$SCRIPT_DIR/build-initramfs.sh" "$PROFILE" "$KERNEL_VERSION" "$BUILD_ROOT/initramfs-$PROFILE"
 
     # Build ISO
     log "Step 4/5: Building ISO..."
-    "$SCRIPT_DIR/build-iso.sh" "$PROFILE" "$OUTPUT_DIR/cbos-$PROFILE-$(date +%Y%m%d).iso"
+    bash "$SCRIPT_DIR/build-iso.sh" "$PROFILE" "$OUTPUT_DIR/cbos-$PROFILE-$(date +%Y%m%d).iso"
 
     # Build dashboard
     log "Step 5/5: Building dashboard..."

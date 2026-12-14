@@ -39,24 +39,24 @@ all: kernel rootfs initramfs iso dashboard ## Build everything
 kernel: ## Build kernel
 	@echo "Building kernel for $(PROFILE) ($(ARCH))..."
 	@mkdir -p $(BUILD_ROOT)
-	@./scripts/build-kernel.sh $(PROFILE) $(BUILD_ROOT)/kernel-$(PROFILE)
+	@bash ./scripts/build-kernel.sh $(PROFILE) $(BUILD_ROOT)/kernel-$(PROFILE)
 
 rootfs: ## Build rootfs
 	@echo "Building rootfs for $(PROFILE)..."
 	@mkdir -p $(BUILD_ROOT)
 	@mkdir -p $(OUTPUT_DIR)
-	@./scripts/build-rootfs.sh $(PROFILE) $(BUILD_ROOT)/rootfs-$(PROFILE)
+	@bash ./scripts/build-rootfs.sh $(PROFILE) $(BUILD_ROOT)/rootfs-$(PROFILE)
 	@cd $(BUILD_ROOT)/rootfs-$(PROFILE) && tar -I 'zstd -19' -cf $(OUTPUT_DIR)/cbos-rootfs-$(PROFILE).tar.zst .
 
 initramfs: ## Build initramfs
 	@echo "Building initramfs for $(PROFILE)..."
 	@mkdir -p $(BUILD_ROOT)
-	@./scripts/build-initramfs.sh $(PROFILE) $(KERNEL_VERSION) $(BUILD_ROOT)/initramfs-$(PROFILE)
+	@bash ./scripts/build-initramfs.sh $(PROFILE) $(KERNEL_VERSION) $(BUILD_ROOT)/initramfs-$(PROFILE)
 
 iso: kernel rootfs initramfs ## Build ISO image
 	@echo "Building ISO for $(PROFILE)..."
 	@mkdir -p $(OUTPUT_DIR)
-	@BUILD_ROOT=$(BUILD_ROOT) ARCH=$(ARCH) KERNEL_VERSION=$(KERNEL_VERSION) ./scripts/build-iso.sh $(PROFILE) $(OUTPUT_DIR)/cbos-$(PROFILE)-$(shell date +%Y%m%d).iso
+	@BUILD_ROOT=$(BUILD_ROOT) ARCH=$(ARCH) KERNEL_VERSION=$(KERNEL_VERSION) bash ./scripts/build-iso.sh $(PROFILE) $(OUTPUT_DIR)/cbos-$(PROFILE)-$(shell date +%Y%m%d).iso
 
 dashboard: ## Build dashboard
 	@echo "Building dashboard..."
@@ -85,7 +85,7 @@ docker-build: ## Build in Docker container
 # Testing
 test: ## Run tests
 	@echo "Running tests..."
-	@./scripts/test.sh
+	@bash ./scripts/test.sh
 
 test-unit: ## Run unit tests
 	@echo "Running unit tests..."
