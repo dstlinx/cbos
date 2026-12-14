@@ -82,6 +82,7 @@ jobs:
       - name: Generate checksums
         if: always()
         run: |
+          mkdir -p artifacts
           cd artifacts
           sha256sum * > SHA256SUMS 2>/dev/null || true
           cat SHA256SUMS

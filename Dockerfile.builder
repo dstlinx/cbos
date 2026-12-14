@@ -40,7 +40,7 @@ RUN apk add --no-cache \
     elfutils-dev \
     perl \
     python3 \
-    py3-pyyaml
+    py3-yaml
 
 # Install shellcheck for linting
 RUN apk add --no-cache shellcheck
@@ -54,7 +54,6 @@ WORKDIR /build
 
 # Copy build scripts
 COPY scripts/ /build/scripts/
-COPY configs/ /build/configs/
 COPY src/ /build/src/
 COPY Makefile /build/
 COPY PROJECT.md /build/

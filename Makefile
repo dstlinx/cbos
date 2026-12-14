@@ -44,6 +44,7 @@ kernel: ## Build kernel
 rootfs: ## Build rootfs
 	@echo "Building rootfs for $(PROFILE)..."
 	@mkdir -p $(BUILD_ROOT)
+	@mkdir -p $(OUTPUT_DIR)
 	@./scripts/build-rootfs.sh $(PROFILE) $(BUILD_ROOT)/rootfs-$(PROFILE)
 	@cd $(BUILD_ROOT)/rootfs-$(PROFILE) && tar -I 'zstd -19' -cf $(OUTPUT_DIR)/cbos-rootfs-$(PROFILE).tar.zst .
 
@@ -52,10 +53,10 @@ initramfs: ## Build initramfs
 	@mkdir -p $(BUILD_ROOT)
 	@./scripts/build-initramfs.sh $(PROFILE) $(KERNEL_VERSION) $(BUILD_ROOT)/initramfs-$(PROFILE)
 
-iso: ## Build ISO image
+iso: kernel rootfs initramfs ## Build ISO image
 	@echo "Building ISO for $(PROFILE)..."
 	@mkdir -p $(OUTPUT_DIR)
-	@./scripts/build-iso.sh $(PROFILE) $(OUTPUT_DIR)/cbos-$(PROFILE)-$(shell date +%Y%m%d).iso
+	@BUILD_ROOT=$(BUILD_ROOT) ARCH=$(ARCH) KERNEL_VERSION=$(KERNEL_VERSION) ./scripts/build-iso.sh $(PROFILE) $(OUTPUT_DIR)/cbos-$(PROFILE)-$(shell date +%Y%m%d).iso
 
 dashboard: ## Build dashboard
 	@echo "Building dashboard..."

@@ -1,19 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -24,15 +24,14 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/golang-jwt/jwt/v5"
-	"golang.org/x/crypto/bcrypt"
 )
 
 const (
-	Version     = "1.0.0"
-	ConfigFile  = "/etc/cbos/config.yaml"
+	Version      = "1.0.0"
+	ConfigFile   = "/etc/cbos/config.yaml"
 	DashboardDir = "/usr/share/cbos/dashboard"
-	TLSCertFile = "/etc/ssl/cbos/dashboard.crt"
-	TLSKeyFile  = "/etc/ssl/cbos/dashboard.key"
+	TLSCertFile  = "/etc/ssl/cbos/dashboard.crt"
+	TLSKeyFile   = "/etc/ssl/cbos/dashboard.key"
 )
 
 var (
@@ -52,20 +51,19 @@ type Config struct {
 }
 
 type websocketClient struct {
-	conn *http.Conn
 	send chan []byte
 }
 
 type SystemMetrics struct {
 	CPU    float64 `json:"cpu"`
 	Memory struct {
-		Used  uint64 `json:"used"`
-		Total uint64 `json:"total"`
+		Used    uint64  `json:"used"`
+		Total   uint64  `json:"total"`
 		Percent float64 `json:"percent"`
 	} `json:"memory"`
 	Disk struct {
-		Used  uint64 `json:"used"`
-		Total uint64 `json:"total"`
+		Used    uint64  `json:"used"`
+		Total   uint64  `json:"total"`
 		Percent float64 `json:"percent"`
 	} `json:"disk"`
 	Network struct {
@@ -384,12 +382,12 @@ func handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	hostname, _ := os.Hostname()
 
 	info := map[string]interface{}{
-		"hostname": hostname,
-		"version":  Version,
+		"hostname":   hostname,
+		"version":    Version,
 		"go_version": runtime.Version(),
-		"arch":     runtime.GOARCH,
-		"os":       runtime.GOOS,
-		"num_cpu":  runtime.NumCPU(),
+		"arch":       runtime.GOARCH,
+		"os":         runtime.GOOS,
+		"num_cpu":    runtime.NumCPU(),
 	}
 
 	json.NewEncoder(w).Encode(info)
@@ -460,10 +458,10 @@ func collectMetrics() SystemMetrics {
 		if json.Unmarshal(out, &tempData) == nil {
 			// Parse first temperature found
 			for _, v := range tempData {
-				if m, ok := v.(map[string]interface{}); ok {
-					for _, v2 := range m {
-						if m2, ok := v2.(map[string]interface{}); ok {
-							if t, ok := m2["temp1_input"].(float64); ok && t > 0 {
+				if sensorGroup, ok := v.(map[string]interface{}); ok {
+					for _, sensor := range sensorGroup {
+						if readings, ok := sensor.(map[string]interface{}); ok {
+							if t, ok := readings["temp1_input"].(float64); ok && t > 0 {
 								m.Temp = t
 								break
 							}
@@ -554,10 +552,10 @@ func handleListServices(w http.ResponseWriter, r *http.Request) {
 			strings.Contains(fields[0], "prometheus") || strings.Contains(fields[0], "grafana") ||
 			strings.Contains(fields[0], "ollama")) {
 			services = append(services, map[string]string{
-				"name":  fields[0],
-				"load":  fields[1],
+				"name":   fields[0],
+				"load":   fields[1],
 				"active": fields[2],
-				"sub":   fields[3],
+				"sub":    fields[3],
 			})
 		}
 	}

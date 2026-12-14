@@ -114,7 +114,10 @@ build_profile_arch() {
 
     # Build ISO
     log "  Building ISO..."
-    "$SCRIPT_DIR/build-iso.sh" "$profile" "$OUTPUT_DIR/cbos-$profile-$arch-$(date +%Y%m%d).iso" || {
+    KERNEL_DIR="$build_dir/kernel" \
+    INITRAMFS_DIR="$build_dir/initramfs" \
+    ROOTFS_TARBALL="$OUTPUT_DIR/cbos-rootfs-$profile-$arch.tar.zst" \
+        "$SCRIPT_DIR/build-iso.sh" "$profile" "$OUTPUT_DIR/cbos-$profile-$arch-$(date +%Y%m%d).iso" || {
         error "ISO build failed for $profile-$arch"
         return 1
     }

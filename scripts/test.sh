@@ -55,8 +55,8 @@ main() {
 
     # Dashboard tests
     if command -v go >/dev/null 2>&1; then
-        run_test "Dashboard Go build" "cd src/dashboard && go build -o /dev/null ."
-        run_test "Dashboard go vet" "cd src/dashboard && go vet ./..."
+        run_test "Dashboard Go build" "(cd src/dashboard && go mod download && go build -o /dev/null .)"
+        run_test "Dashboard go vet" "(cd src/dashboard && go vet ./...)"
     fi
 
     # Config validation
