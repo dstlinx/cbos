@@ -9,6 +9,11 @@ OUTPUT_DIR="${2:-/tmp/cbos-kernel-$PROFILE}"
 ARCH="${ARCH:-x86_64}"
 KERNEL_VERSION="${KERNEL_VERSION:-6.6.52}"
 JOBS="${JOBS:-$(nproc)}"
+case "$ARCH" in
+    x86_64) KBUILD_ARCH=x86; kernel_targets=(bzImage modules) ;;
+    aarch64) KBUILD_ARCH=arm64; kernel_targets=(Image modules dtbs) ;;
+    *) echo "Unsupported kernel architecture: $ARCH" >&2; exit 1 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -50,22 +55,20 @@ main() {
     # Build kernel
     log "Building kernel (using $JOBS jobs)..."
     make -j"$JOBS" \
-        ARCH="$ARCH" \
-        CC="${CROSS_COMPILE:-}gcc" \
-        LD="${CROSS_COMPILE:-}ld" \
-        bzImage modules dtbs 2>&1 | tee "$OUTPUT_DIR/build.log"
+        ARCH="$KBUILD_ARCH" CROSS_COMPILE="${CROSS_COMPILE:-}" \
+        "${kernel_targets[@]}" 2>&1 | tee "$OUTPUT_DIR/build.log"
 
     # Install modules
     log "Installing modules..."
     make -j"$JOBS" \
-        ARCH="$ARCH" \
+        ARCH="$KBUILD_ARCH" CROSS_COMPILE="${CROSS_COMPILE:-}" \
         INSTALL_MOD_PATH="$OUTPUT_DIR/rootfs" \
         INSTALL_MOD_STRIP=1 \
         modules_install 2>&1 | tee -a "$OUTPUT_DIR/build.log"
 
     # Copy artifacts
     log "Copying artifacts..."
-    mkdir -p "$OUTPUT_DIR/artifacts/boot"
+    mkdir -p "$OUTPUT_DIR/artifacts/boot" "$OUTPUT_DIR/artifacts/lib"
 
     case "$ARCH" in
         x86_64)
@@ -80,7 +83,8 @@ main() {
     esac
 
     # Copy modules
-    cp -r "$OUTPUT_DIR/rootfs/lib/modules" "$OUTPUT_DIR/artifacts/"
+    cp -a "$OUTPUT_DIR/rootfs/lib/modules" "$OUTPUT_DIR/artifacts/lib/"
+    make -s ARCH="$KBUILD_ARCH" kernelrelease > "$OUTPUT_DIR/version"
 
     # Generate module list
     find "$OUTPUT_DIR/artifacts/lib/modules" -name "*.ko*" -type f | \
@@ -120,31 +124,34 @@ apply_chromeos_patches() {
 
 generate_config() {
     # Start with defconfig
-    make ARCH="$ARCH" defconfig
+    make ARCH="$KBUILD_ARCH" defconfig
 
     # Merge base config
     BASE_CONFIG="$CONFIG_DIR/base.conf"
     if [ -f "$BASE_CONFIG" ]; then
         log "  Merging base config..."
-        scripts/kconfig/merge_config.sh .config "$BASE_CONFIG"
+        scripts/kconfig/merge_config.sh -m .config "$BASE_CONFIG"
     fi
 
     # Merge profile config
-    PROFILE_CONFIG="$CONFIG_DIR/$PROFILE.conf"
+    PROFILE_CONFIG="$CONFIG_DIR/$PROFILE.config"
     if [ -f "$PROFILE_CONFIG" ]; then
         log "  Merging $PROFILE config..."
-        scripts/kconfig/merge_config.sh .config "$PROFILE_CONFIG"
+        scripts/kconfig/merge_config.sh -m .config "$PROFILE_CONFIG"
     fi
 
     # Merge arch-specific config
     ARCH_CONFIG="$CONFIG_DIR/arch-$ARCH.conf"
     if [ -f "$ARCH_CONFIG" ]; then
         log "  Merging $ARCH config..."
-        scripts/kconfig/merge_config.sh .config "$ARCH_CONFIG"
+        scripts/kconfig/merge_config.sh -m .config "$ARCH_CONFIG"
     fi
 
     # Finalize config (resolve dependencies)
-    make ARCH="$ARCH" olddefconfig
+    scripts/config --enable MODULES --enable BLK_DEV_INITRD --enable RD_GZIP \
+        --enable DEVTMPFS --enable DEVTMPFS_MOUNT --enable ISO9660_FS \
+        --enable F2FS_FS --enable EXT4_FS --enable VFAT_FS
+    make ARCH="$KBUILD_ARCH" olddefconfig
 
     # Save config for reference
     cp .config "$OUTPUT_DIR/kernel-config-$PROFILE-$ARCH"

@@ -7,6 +7,15 @@ FROM alpine:3.20 AS builder
 # Install build dependencies
 RUN apk add --no-cache \
     build-base \
+    bison \
+    flex \
+    gmp-dev \
+    mpc1-dev \
+    mpfr-dev \
+    pahole \
+    tar \
+    findutils \
+    mtools \
     linux-headers \
     git \
     wget \
