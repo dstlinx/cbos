@@ -1,0 +1,62 @@
+# Ultra-lite profile for 2-4GB devices
+profile: ultra-lite
+description: "Minimal CBOS for low-RAM Chromebooks (<4GB)"
+
+packages:
+  - alpine-base
+  - linux-firmware
+  - iwd
+  - openssh-server
+  - podman
+  - bash
+  - vim
+  - htop
+  - curl
+  - jq
+  - yq
+  - f2fs-tools
+  - e2fsprogs
+  - dosfstools
+  - parted
+  - util-linux
+  - zstd
+  - bc
+  - go
+  - python3
+  - py3-pyyaml
+  - py3-cryptography
+  - mkinitfs
+  - kmod
+  - cpio
+  - xz
+  - lz4
+  - squashfs-tools
+
+kernel_config: configs/kernel/ultra-lite.config
+
+initramfs_modules:
+  - f2fs
+  - ext4
+  - vfat
+  - nvme
+  - mmc_block
+  - usb_storage
+  - sd_mod
+  - sr_mod
+  - crc32c_intel
+  - aesni_intel
+
+bootloader: systemd-boot
+
+fstab_options: "defaults,noatime,discard"
+
+services:
+  - iwd
+  - sshd
+  - podman
+  - systemd-networkd
+  - systemd-resolved
+
+limits:
+  max_ram_mb: 300
+  max_cpu_percent: 50

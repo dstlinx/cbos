@@ -1,0 +1,92 @@
+# Server profile for 4GB+ devices
+profile: server
+description: "Full-featured CBOS for Chromebooks with 4GB+ RAM"
+
+packages:
+  - alpine-base
+  - linux-firmware
+  - iwd
+  - openssh-server
+  - podman
+  - docker-cli
+  - bash
+  - vim
+  - htop
+  - curl
+  - jq
+  - yq
+  - f2fs-tools
+  - e2fsprogs
+  - dosfstools
+  - parted
+  - util-linux
+  - zstd
+  - bc
+  - go
+  - python3
+  - py3-pyyaml
+  - py3-cryptography
+  - mkinitfs
+  - kmod
+  - cpio
+  - xz
+  - lz4
+  - squashfs-tools
+  - prometheus
+  - node-exporter
+  - grafana
+  - nginx
+  - caddy
+  - acme.sh
+  - samba
+  - nfs-utils
+  - rclone
+  - wireguard-tools
+  - openvpn
+  - tailscale
+  - fail2ban
+  - audit
+  - aide
+  - rkhunter
+  - lynis
+  - logwatch
+  - dovecot
+  - postfix
+
+kernel_config: configs/kernel/server.config
+
+initramfs_modules:
+  - f2fs
+  - ext4
+  - vfat
+  - nvme
+  - mmc_block
+  - usb_storage
+  - sd_mod
+  - sr_mod
+  - crc32c_intel
+  - aesni_intel
+  - nfs
+  - nfsd
+  - cifs
+  - overlay
+
+bootloader: systemd-boot
+
+fstab_options: "defaults,noatime,discard"
+
+services:
+  - iwd
+  - sshd
+  - podman
+  - docker
+  - systemd-networkd
+  - systemd-resolved
+  - prometheus
+  - node-exporter
+  - grafana
+  - nginx
+
+limits:
+  max_ram_mb: 1024
+  max_cpu_percent: 75
