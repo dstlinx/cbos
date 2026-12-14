@@ -5,20 +5,29 @@ iso=$(realpath -- "${1:?Usage: smoke-live-iso.sh ISO [bios|uefi-usb]}")
 mode=${2:-bios}
 log=$(mktemp)
 pid=
+vars=
 cleanup() {
     if [[ -n "$pid" ]]; then
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     fi
     rm -f -- "$log"
+    if [[ -n "$vars" ]]; then rm -f -- "$vars"; fi
 }
 trap cleanup EXIT
 case "$mode" in
     bios) boot=(-boot order=d -cdrom "$iso") ;;
     uefi-usb)
         firmware=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
-        [[ -r "$firmware" ]] || { echo "OVMF firmware not found at $firmware" >&2; exit 1; }
-        boot=(-bios "$firmware" -device qemu-xhci
+        vars_template=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+        [[ -r "$firmware" && -r "$vars_template" ]] || {
+            echo "OVMF CODE/VARS firmware pair is missing: $firmware / $vars_template" >&2
+            exit 1
+        }
+        vars=$(mktemp)
+        cp -- "$vars_template" "$vars"
+        boot=(-drive "if=pflash,unit=0,format=raw,readonly=on,file=$firmware"
+            -drive "if=pflash,unit=1,format=raw,file=$vars" -device qemu-xhci
             -drive "id=cbos,if=none,format=raw,file=$iso,readonly=on"
             -device usb-storage,drive=cbos,bootindex=1)
         ;;
