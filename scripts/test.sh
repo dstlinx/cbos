@@ -31,9 +31,11 @@ main() {
     log "Starting CBOS test suite..."
 
     # Unit tests
-    run_test "Shell syntax check" "shellcheck scripts/*.sh src/**/*.sh 2>/dev/null || bash -n scripts/*.sh && bash -n src/**/*.sh"
-    run_test "YAML syntax check" "python3 -c 'import yaml; [yaml.safe_load(open(f)) for f in glob.glob(\"configs/**/*.yaml\", recursive=True)]' 2>/dev/null || true"
-    run_test "JSON syntax check" "python3 -c 'import json; [json.load(open(f)) for f in glob.glob(\"configs/**/*.json\", recursive=True)]' 2>/dev/null || true"
+    while IFS= read -r -d '' script; do
+        bash -n "$script" || fail "Shell syntax: $script"
+    done < <(find scripts src -type f -name '*.sh' -print0)
+    run_test "YAML syntax check" "python3 -c 'import glob, yaml; [yaml.safe_load(open(f)) for f in glob.glob(\"configs/**/*.yaml\", recursive=True)]'"
+    run_test "JSON syntax check" "python3 -c 'import glob, json; [json.load(open(f)) for f in glob.glob(\"configs/**/*.json\", recursive=True)]'"
 
     # Build script tests
     run_test "build-rootfs.sh syntax" "bash -n scripts/build-rootfs.sh"
@@ -57,7 +59,7 @@ main() {
 
     # Dashboard tests
     if command -v go >/dev/null 2>&1; then
-        run_test "Dashboard Go build" "(cd src/dashboard && go mod download && go build -o /dev/null .)"
+        run_test "Dashboard Go build" "(cd src/dashboard && go mod download && go build -buildvcs=false -o /dev/null .)"
         run_test "Dashboard go vet" "(cd src/dashboard && go vet ./...)"
     fi
 

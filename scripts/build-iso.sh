@@ -129,11 +129,12 @@ profile_kernel_args() {
 
 create_iso() {
     command -v grub-mkrescue >/dev/null 2>&1 || die "grub-mkrescue is required to create a bootable ISO"
+    # Keep diagnostics in stdout/stderr, not inside the ISO staging tree.
     grub-mkrescue \
         --product-name="Chromebook Server OS" \
         --product-version="$PROFILE" \
         --output="$OUTPUT_ISO" \
-        "$BUILD_DIR" 2>&1 | tee "$BUILD_DIR/grub-mkrescue.log"
+        "$BUILD_DIR"
     [ -s "$OUTPUT_ISO" ] || die "GRUB did not create an ISO at $OUTPUT_ISO"
 }
 

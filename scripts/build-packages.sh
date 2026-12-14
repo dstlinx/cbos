@@ -314,7 +314,7 @@ EOF
             ;;
     esac
 
-    cat >> "$pkg_dir/APKBUILD" <<'EOF
+    cat >> "$pkg_dir/APKBUILD" <<'EOF'
 }
 EOF
 }

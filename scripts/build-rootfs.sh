@@ -19,11 +19,11 @@ die() { log "ERROR: $*"; exit 1; }
 # Package lists per profile
 packages_ultra_lite=(
     # Base system
-    alpine-base alpine-keys apk-tools busybox busybox-initsystem
+    alpine-base alpine-keys apk-tools busybox openrc
     musl musl-utils libcrypto3 libssl3 zlib zstd
 
-    # Init & service management (systemd on Alpine)
-    systemd systemd-sysv udev e2fsprogs
+    # Init and first-boot tooling
+    bash sudo eudev e2fsprogs
 
     # Networking
     iproute2 iptables nftables iwd wpa_supplicant dhcpcd
@@ -34,15 +34,12 @@ packages_ultra_lite=(
 
     # Hardware support
     linux-firmware intel-ucode amd-ucode
-    cros-ec-utils cros-ec-dev
     i2c-tools lm-sensors pciutils usbutils
 
     # Essentials
     vim nano less curl wget ca-certificates
     age sops
 
-    # CBOS specific
-    cbos-config
 )
 
 packages_server=(
@@ -50,24 +47,22 @@ packages_server=(
 
     # Containers
     podman podman-compose docker-cli docker-compose
-    containernetworking-plugins
+    cni-plugins
     slirp4netns fuse-overlayfs
 
     # Web servers
     nginx caddy
 
     # Storage services
-    samba openssh-server-sftp nfs-utils davfs2 rclone
+    samba openssh-sftp-server nfs-utils davfs2 rclone
 
     # VPN/Proxy
     wireguard-tools openvpn easy-rsa
-    tailscale headscale
+    tailscale
     dante-server tinyproxy
-    adguard-home pihole
 
     # Monitoring
-    prometheus node-exporter grafana
-    uptime-kuma
+    prometheus prometheus-node-exporter grafana
 
     # Additional tools
     htop iotop iftop nethogs
@@ -106,28 +101,17 @@ main() {
     APK_CACHE_DIR="/var/cache/apk/$ALPINE_ARCH"
     mkdir -p "$APK_CACHE_DIR"
 
-    # Initialize APK database
-    log "Initializing APK database..."
-    apk add --root "$APK_ROOT" --arch "$ALPINE_ARCH" \
-        --repositories-file /dev/null \
-        --initdb alpine-keys
-
-    # Add repositories
+    # Use the builder's Alpine signing keys for the initial installation.
+    mkdir -p "$APK_ROOT/etc/apk/keys"
+    cp /etc/apk/keys/*.pub "$APK_ROOT/etc/apk/keys/"
     cat > "$APK_ROOT/etc/apk/repositories" <<EOF
 ${ALPINE_REPO}/v${ALPINE_VERSION}/main
 ${ALPINE_REPO}/v${ALPINE_VERSION}/community
 EOF
-
-    # Install packages
-    log "Installing packages..."
-    select_packages | while read -r pkg; do
-        [ -z "$pkg" ] && continue
-        log "  Installing: $pkg"
-        apk add --root "$APK_ROOT" --arch "$ALPINE_ARCH" \
-            --repositories-file "$APK_ROOT/etc/apk/repositories" \
-            --cache-dir "$APK_CACHE_DIR" \
-            --no-progress "$pkg" || die "Failed to install $pkg"
-    done
+    mapfile -t packages < <(select_packages)
+    apk add --root "$APK_ROOT" --arch "$ALPINE_ARCH" --initdb \
+        --repositories-file "$APK_ROOT/etc/apk/repositories" \
+        --cache-dir "$APK_CACHE_DIR" --no-progress "${packages[@]}"
 
     # Configure system
     log "Configuring system..."
@@ -169,36 +153,18 @@ AcceptEnv LANG LC_*
 Subsystem sftp internal-sftp
 EOF
 
-    # Enable services
-    log "Enabling services..."
-    for svc in sshd iwd dhcpcd systemd-networkd systemd-resolved; do
-        mkdir -p "$APK_ROOT/etc/systemd/system/multi-user.target.wants"
-        ln -sf "/usr/lib/systemd/system/$svc.service" \
-            "$APK_ROOT/etc/systemd/system/multi-user.target.wants/$svc.service" 2>/dev/null || true
+    # Alpine/OpenRC service registration; only link installed scripts.
+    mkdir -p "$APK_ROOT/etc/runlevels/default" "$APK_ROOT/etc/runlevels/boot"
+    for svc in bootmisc hostname sysctl; do
+        if [ -x "$APK_ROOT/etc/init.d/$svc" ]; then
+            ln -snf "/etc/init.d/$svc" "$APK_ROOT/etc/runlevels/boot/$svc"
+        fi
     done
-
-    # Profile-specific configuration
-    case "$PROFILE" in
-        ultra-lite)
-            # Disable journal persistence, use volatile
-            mkdir -p "$APK_ROOT/etc/systemd/journald.conf.d"
-            cat > "$APK_ROOT/etc/systemd/journald.conf.d/volatile.conf" <<EOF
-[Journal]
-Storage=volatile
-RuntimeMaxUse=10M
-EOF
-            ;;
-        server)
-            # Enable persistent journal
-            mkdir -p "$APK_ROOT/etc/systemd/journald.conf.d"
-            cat > "$APK_ROOT/etc/systemd/journald.conf.d/persistent.conf" <<EOF
-[Journal]
-Storage=persistent
-SystemMaxUse=50M
-RuntimeMaxUse=20M
-EOF
-            ;;
-    esac
+    for svc in networking sshd; do
+        if [ -x "$APK_ROOT/etc/init.d/$svc" ]; then
+            ln -snf "/etc/init.d/$svc" "$APK_ROOT/etc/runlevels/default/$svc"
+        fi
+    done
 
     # CBOS configuration directory
     mkdir -p "$APK_ROOT/etc/cbos"
@@ -241,34 +207,10 @@ ai:
   max_ram_gb: 0
 EOF
 
-    # Create cbos user (for dashboard, non-root services)
-    log "Creating cbos user..."
-    chroot "$APK_ROOT" adduser -D -s /bin/sh -G wheel cbos 2>/dev/null || true
-    chroot "$APK_ROOT" passwd -u cbos 2>/dev/null || true
-
-    # Sudo for cbos user (wheel group)
-    echo "%wheel ALL=(ALL) NOPASSWD: ALL" > "$APK_ROOT/etc/sudoers.d/wheel"
-    chmod 440 "$APK_ROOT/etc/sudoers.d/wheel"
+    # The installer creates and configures the login account.
+    mkdir -p "$APK_ROOT/etc/sudoers.d"
 
     # First-boot service
-    mkdir -p "$APK_ROOT/usr/lib/systemd/system"
-    cat > "$APK_ROOT/usr/lib/systemd/system/cbos-firstboot.service" <<EOF
-[Unit]
-Description=CBOS First Boot Configuration
-Before=network-online.target
-Wants=network-online.target
-ConditionPathExists=!/etc/cbos/.initialized
-
-[Service]
-Type=oneshot
-ExecStart=/usr/lib/cbos/cbos-firstboot
-RemainAfterExit=yes
-StandardOutput=journal+console
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
     mkdir -p "$APK_ROOT/usr/lib/cbos"
     cat > "$APK_ROOT/usr/lib/cbos/cbos-firstboot" <<'EOF'
 #!/bin/bash
@@ -286,11 +228,6 @@ for key_type in rsa ed25519 ecdsa; do
     fi
 done
 
-# Generate machine-id if missing
-if [ ! -f /etc/machine-id ]; then
-    systemd-machine-id-setup
-fi
-
 # Regenerate SSL certs for dashboard if enabled
 if grep -q "dashboard.*enabled.*true" "$CONFIG_FILE" 2>/dev/null; then
     /usr/lib/cbos/generate-dashboard-certs 2>/dev/null || true
@@ -302,10 +239,17 @@ echo "CBOS first boot complete"
 EOF
     chmod +x "$APK_ROOT/usr/lib/cbos/cbos-firstboot"
 
-    # Enable firstboot service
-    mkdir -p "$APK_ROOT/etc/systemd/system/multi-user.target.wants"
-    ln -sf "/usr/lib/systemd/system/cbos-firstboot.service" \
-        "$APK_ROOT/etc/systemd/system/multi-user.target.wants/cbos-firstboot.service"
+    # Run host-key setup before sshd, then let the marker skip later boots.
+    cat > "$APK_ROOT/etc/init.d/cbos-firstboot" <<'EOF'
+#!/sbin/openrc-run
+description="CBOS first boot setup"
+command="/usr/lib/cbos/cbos-firstboot"
+depend() {
+    before sshd
+}
+EOF
+    chmod +x "$APK_ROOT/etc/init.d/cbos-firstboot"
+    ln -snf /etc/init.d/cbos-firstboot "$APK_ROOT/etc/runlevels/default/cbos-firstboot"
 
     # Kernel command line defaults
     mkdir -p "$APK_ROOT/etc/kernel/cmdline.d"

@@ -3,7 +3,7 @@
 
 VERSION := 1.0.0
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
 # Default targets
 .DEFAULT_GOAL := help
@@ -14,6 +14,8 @@ PROFILE ?= ultra-lite
 KERNEL_VERSION ?= 6.6.52
 OUTPUT_DIR ?= build/output
 BUILD_ROOT ?= /tmp/cbos-build
+GO_ARCH = $(if $(filter x86_64,$(ARCH)),amd64,$(if $(filter aarch64,$(ARCH)),arm64,$(ARCH)))
+export ARCH KERNEL_VERSION BUILD_ROOT
 
 # Tools
 GO := go
@@ -41,14 +43,17 @@ kernel: ## Build kernel
 	@mkdir -p $(BUILD_ROOT)
 	@bash ./scripts/build-kernel.sh $(PROFILE) $(BUILD_ROOT)/kernel-$(PROFILE)
 
-rootfs: ## Build rootfs
+rootfs: kernel ## Build rootfs
 	@echo "Building rootfs for $(PROFILE)..."
 	@mkdir -p $(BUILD_ROOT)
 	@mkdir -p $(OUTPUT_DIR)
 	@bash ./scripts/build-rootfs.sh $(PROFILE) $(BUILD_ROOT)/rootfs-$(PROFILE)
-	@cd $(BUILD_ROOT)/rootfs-$(PROFILE) && tar -I 'zstd -19' -cf $(OUTPUT_DIR)/cbos-rootfs-$(PROFILE).tar.zst .
+	@mkdir -p $(BUILD_ROOT)/rootfs-$(PROFILE)/lib/modules
+	@cp -a $(BUILD_ROOT)/kernel-$(PROFILE)/artifacts/lib/modules/. $(BUILD_ROOT)/rootfs-$(PROFILE)/lib/modules/
+	@find $(BUILD_ROOT)/rootfs-$(PROFILE)/lib/modules -maxdepth 2 -type l \( -name build -o -name source \) -delete
+	@tar -I 'zstd -19' -cf $(OUTPUT_DIR)/cbos-rootfs-$(PROFILE).tar.zst -C $(BUILD_ROOT)/rootfs-$(PROFILE) .
 
-initramfs: ## Build initramfs
+initramfs: kernel rootfs ## Build initramfs
 	@echo "Building initramfs for $(PROFILE)..."
 	@mkdir -p $(BUILD_ROOT)
 	@bash ./scripts/build-initramfs.sh $(PROFILE) $(KERNEL_VERSION) $(BUILD_ROOT)/initramfs-$(PROFILE)
@@ -62,7 +67,7 @@ dashboard: ## Build dashboard
 	@echo "Building dashboard..."
 	@mkdir -p $(BUILD_ROOT)/dashboard
 	@cp -r src/dashboard/* $(BUILD_ROOT)/dashboard/
-	@cd $(BUILD_ROOT)/dashboard && $(GO) mod download && CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -ldflags="-s -w -X main.Version=$(VERSION) -X main.BuildDate=$(BUILD_DATE) -X main.GitCommit=$(GIT_COMMIT)" -o cbos-dashboard .
+	@cd $(BUILD_ROOT)/dashboard && $(GO) mod download && CGO_ENABLED=0 GOOS=linux GOARCH=$(GO_ARCH) $(GO) build -ldflags="-s -w -X main.Version=$(VERSION) -X main.BuildDate=$(BUILD_DATE) -X main.GitCommit=$(GIT_COMMIT)" -o cbos-dashboard .
 	@mkdir -p $(OUTPUT_DIR)/dashboard
 	@cp $(BUILD_ROOT)/dashboard/cbos-dashboard $(OUTPUT_DIR)/dashboard/
 	@cp -r src/dashboard/templates src/dashboard/static $(OUTPUT_DIR)/dashboard/
