@@ -51,38 +51,14 @@ CBOS is a lightweight, production-quality Linux operating system designed specif
 
 ## Quick Start
 
-### 1. Prepare Installation Media
-```bash
-# Download latest release
-wget https://github.com/yourusername/cbos/releases/latest/download/cbos-server-latest.iso
+### Live USB test (no installation)
 
-# Write to USB (replace /dev/sdX with your USB device)
-sudo dd if=cbos-server-latest.iso of=/dev/sdX bs=4M status=progress && sync
-```
+1. Choose the successful **Build CBOS ISO** run under Actions and extract the desired x86_64 artifact.
+2. Write the ISO as a raw image to a spare USB (Rufus DD mode, if prompted). This erases the selected USB.
+3. Use your existing firmware's USB boot picker and select **CBOS Live USB test (no install)**.
+4. Wait for the CBOS live console. It reads the image from the USB and writes changes only to RAM. It does not start network services, install CBOS, or mount your internal drive. Remove the USB after shutting down to return to the installed OS.
 
-### 2. Prepare Chromebook
-1. Enable Developer Mode (Esc + Refresh + Power)
-2. Flash MrChromebox firmware (UEFI for 2017+, RW_LEGACY for older):
-   ```bash
-   cd; curl -LO https://mrchromebox.tech/firmware-util.sh && sudo bash firmware-util.sh
-   ```
-
-### 3. Install CBOS
-1. Boot from USB
-2. Login: `root` (no password)
-3. Run installer:
-   ```bash
-   cbos-install
-   ```
-4. Follow prompts (select disk, profile, network, user)
-5. Reboot and remove USB
-
-### 4. Access Dashboard
-```bash
-# From another computer on the network
-https://<cbos-ip>:8443
-```
-Default user: `cbos` (SSH key or password set during install)
+This is a diagnostic environment, not a USB installer. The ISO does not change firmware. Test in a VM before trying unfamiliar hardware, and do not use the legacy installer tooling on a disk with data you want to keep.
 
 ## Architecture
 

@@ -7,6 +7,8 @@ FROM alpine:3.20 AS builder
 # Install build dependencies
 RUN apk add --no-cache \
     build-base \
+    busybox-static \
+    gzip \
     bison \
     flex \
     gmp-dev \

@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["ultra-lite","server"]' || format('["{0}"]', github.event.inputs.profile || 'ultra-lite')) }}
+        profile: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["ultra-lite","server"]' || format('["{0}"]', github.event.inputs.profile || 'ultra-lite')) }}
         arch: [x86_64]
     steps:
       - name: Checkout
@@ -86,7 +86,12 @@ jobs:
           fi
           docker run --rm -v "${{ github.workspace }}:/build:ro" cbos-builder \
             xorriso -indev "${isos[0]}" -report_el_torito plain | tee /tmp/cbos-el-torito.txt
-          grep -q "El Torito boot img" /tmp/cbos-el-torito.txt
+          grep -q "El Torito boot img.*BIOS" /tmp/cbos-el-torito.txt
+          grep -q "El Torito boot img.*UEFI" /tmp/cbos-el-torito.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          bash scripts/smoke-live-iso.sh "${isos[0]}" bios
+          bash scripts/smoke-live-iso.sh "${isos[0]}" uefi-usb
           mkdir -p artifacts
           cp "${isos[0]}" "build/output/cbos-rootfs-$PROFILE.tar.zst" artifacts/
           (cd artifacts && sha256sum -- *.iso *.tar.zst > SHA256SUMS)

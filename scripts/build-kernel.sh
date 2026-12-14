@@ -151,7 +151,22 @@ generate_config() {
     scripts/config --enable MODULES --enable BLK_DEV_INITRD --enable RD_GZIP \
         --enable DEVTMPFS --enable DEVTMPFS_MOUNT --enable ISO9660_FS \
         --enable F2FS_FS --enable EXT4_FS --enable VFAT_FS
+    if [ "$ARCH" = x86_64 ]; then
+        scripts/config --enable SCSI --enable BLK_DEV_SD --enable BLK_DEV_SR \
+            --enable ATA --enable SATA_AHCI --enable ATA_PIIX \
+            --enable USB_SUPPORT --enable USB --enable USB_XHCI_HCD \
+            --enable USB_XHCI_PCI --enable USB_EHCI_HCD --enable USB_EHCI_PCI \
+            --enable USB_STORAGE --enable HID --enable HID_GENERIC --enable USB_HID \
+            --enable BLK_DEV_LOOP --enable SQUASHFS --enable SQUASHFS_ZSTD \
+            --enable OVERLAY_FS --enable TMPFS --enable SERIAL_8250 \
+            --enable SERIAL_8250_CONSOLE --enable EFI --enable EFI_STUB
+    fi
     make ARCH="$KBUILD_ARCH" olddefconfig
+    if [ "$ARCH" = x86_64 ]; then
+        for symbol in USB_STORAGE BLK_DEV_SD BLK_DEV_SR ISO9660_FS BLK_DEV_LOOP SQUASHFS SQUASHFS_ZSTD OVERLAY_FS DEVTMPFS TMPFS SERIAL_8250_CONSOLE; do
+            grep -qx "CONFIG_${symbol}=y" .config || die "Live boot requires CONFIG_${symbol}=y"
+        done
+    fi
 
     # Save config for reference
     cp .config "$OUTPUT_DIR/kernel-config-$PROFILE-$ARCH"
